@@ -25,7 +25,7 @@ from .authentication import (
 from .models import User
 from .serializers import CurrentUserSerializer, LoginSerializer
 
-INVALID_CREDENTIALS = "Correo o contraseña incorrectos."
+INVALID_CREDENTIALS = "Usuario o contraseña incorrectos."
 INVALID_SESSION = "La sesión no es válida o expiró. Inicia sesión de nuevo."
 
 
@@ -53,19 +53,23 @@ class LoginView(PublicAuthView):
         enforce_csrf(request)
         serializer = LoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        email = serializer.validated_data["email"]
+
+        username = serializer.validated_data["username"]
         password = serializer.validated_data["password"]
 
-        profile = User.objects.select_related("account").filter(email__iexact=email).first()
+        profile = User.objects.select_related("account").filter(account__username=username).first()
         account = profile.account if profile else None
-        # Same message for unknown email, wrong password or inactive user,
-        # so the response does not reveal which accounts exist.
+
+        # Same message for unknown username, wrong password or inactive user.
         if (
             account is None
             or not account.check_password(password)
             or not user_can_authenticate(account)
         ):
-            raise AuthenticationFailed(INVALID_CREDENTIALS, code="invalid_credentials")
+            raise AuthenticationFailed(
+                INVALID_CREDENTIALS,
+                code="invalid_credentials",
+            )
 
         refresh = RefreshToken.for_user(account)
         update_last_login(None, account)

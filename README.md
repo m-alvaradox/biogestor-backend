@@ -7,7 +7,9 @@ API backend de BioGestor, desarrollado con Django y Django REST Framework. Postg
 - Python 3.13.
 - Django 5.2.17.
 - Django REST Framework 3.18.3.
+- Simple JWT 5.5.1.
 - PostgreSQL mediante Psycopg 3.
+- Gunicorn 23.0.0.
 - Configuración local desde variables de entorno.
 - Pruebas con el test runner de Django, cobertura con Coverage.py y estilo con Ruff.
 
@@ -180,7 +182,7 @@ GET /api/v1/datasets/
 POST /api/v1/datasets/
 ~~~
 
-El método GET lista los datasets registrados en PostgreSQL, paginados y ordenados del más reciente al más antiguo. No requiere autenticación por ahora; se protegerá cuando exista el login de BioGestor.
+El método GET lista los datasets registrados en PostgreSQL, paginados y ordenados del más reciente al más antiguo. Requiere un access token JWT válido enviado mediante `Authorization: Bearer <access_token>`.
 
 | Parámetro | Descripción |
 | --- | --- |
@@ -291,7 +293,7 @@ Devuelve el dataset registrado, incluyendo su identificador, fecha de creación,
 | `400 Bad Request` | Datos inválidos, campos obligatorios ausentes, fecha futura, usuario inexistente o referencia S3 duplicada. |
 | `404 Not Found` | El registro está deshabilitado cuando `DEBUG=False`. |
 
-**Restricción de seguridad:** el endpoint de escritura solo está habilitado en el entorno de desarrollo (`DEBUG=True`). Actualmente no requiere autenticación en ese entorno. No debe exponerse públicamente en producción hasta implementar autenticación y autorización.
+**Restricción de seguridad:** el endpoint de escritura solo está habilitado en el entorno de desarrollo (`DEBUG=True`) y requiere autenticación JWT.
 
 **Ejemplo de uso:**
 
@@ -324,7 +326,7 @@ Permite consultar, actualizar y eliminar un dataset existente.
 
 Un identificador inexistente responde HTTP 404. Los datos inválidos responden HTTP 400.
 
-Las operaciones PUT, PATCH y DELETE solamente están habilitadas cuando `DEBUG=True`. Actualmente no requieren autenticación en desarrollo y no deben exponerse públicamente en producción hasta implementar autenticación y autorización.
+Las operaciones PUT, PATCH y DELETE solamente están habilitadas cuando `DEBUG=True` y requieren autenticación JWT.
 
 ### Consultar dataset
 
@@ -434,9 +436,9 @@ La eliminación afecta únicamente al registro de PostgreSQL. No elimina los arc
 
 ### Consideraciones de seguridad
 
-Las operaciones PUT, PATCH y DELETE están habilitadas exclusivamente en el entorno de desarrollo (`DEBUG=True`). Actualmente no requieren autenticación ni autorización por usuario.
+Las operaciones PUT, PATCH y DELETE están habilitadas exclusivamente en el entorno de desarrollo (`DEBUG=True`) y requieren autenticación JWT.
 
-Antes de exponer estas operaciones en producción será necesario implementar autenticación y autorización para controlar quién puede modificar o eliminar datasets.
+La autorización por permisos o roles específicos aún se debe implementar antes de exponer las operaciones de modificación a distintos perfiles de usuario.
 
 ## Usuarios
 
@@ -444,7 +446,7 @@ Antes de exponer estas operaciones en producción será necesario implementar au
 GET /api/v1/users/
 ~~~
 
-Lista los usuarios activos que pueden asignarse como investigador responsable de un dataset, ordenados por nombre y sin paginación. Por ahora no requiere autenticación, igual que el catálogo. Los usuarios con `status = inactive` no aparecen y los métodos distintos de GET responden HTTP 405.
+Lista los usuarios activos que pueden asignarse como investigador responsable de un dataset, ordenados por nombre y sin paginación. Requiere autenticación JWT. Los usuarios con `status = inactive` no aparecen y los métodos distintos de GET responden HTTP 405.
 
 Respuesta (HTTP 200):
 
@@ -497,7 +499,7 @@ La fecha de captura y la referencia única de S3 se validan con `full_clean()` y
 
 ### User (`apps/users`)
 
-Usuario según el diagrama de clases. Es un modelo de dominio: **no** reemplaza el usuario de autenticación de Django (`AUTH_USER_MODEL`) ni incluye login ni permisos; eso corresponde a otra tarea. Solo expone la lista de usuarios activos (ver "Usuarios").
+Usuario según el diagrama de clases. Es un modelo de perfil de dominio asociado a una cuenta de autenticación de Django mediante `account`. La cuenta guarda las credenciales y el perfil contiene los datos funcionales expuestos por la API.
 
 | Campo | Tipo | Obligatorio | Regla |
 | --- | --- | --- | --- |
@@ -506,6 +508,98 @@ Usuario según el diagrama de clases. Es un modelo de dominio: **no** reemplaza 
 | `role` | `UserRole` | no | por ahora solo `administrator` (por defecto) |
 | `dept` | texto (100) | no | |
 | `status` | `UserStatus` | no | active (por defecto), inactive |
+
+## Autenticación de BioGestor
+
+La plataforma utiliza autenticación JWT propia mediante Django REST Framework y Simple JWT.
+
+El inicio de sesión se realiza mediante **correo electrónico y contraseña**. El correo se compara sin distinguir mayúsculas y se requiere que tanto la cuenta como el perfil estén activos.
+
+### Configurar credenciales de desarrollo
+
+Después de aplicar las migraciones y ejecutar `seed_data`, se pueden asignar credenciales a un usuario existente:
+
+```bash
+python manage.py set_user_password ana@example.com --username analima
+```
+
+Si se utiliza Docker:
+
+```bash
+docker compose exec backend python manage.py set_user_password ana@example.com --username analima
+```
+
+La contraseña se solicita de manera interactiva y se valida mediante los mecanismos de seguridad de Django.
+
+El argumento `--username` es opcional. Si no se proporciona, se conserva el nombre de usuario existente o se genera uno automáticamente para una cuenta nueva.
+
+### Endpoints de autenticación
+
+| Método | Endpoint | Descripción |
+|---|---|---|
+| GET | `/api/v1/auth/csrf/` | Obtener la protección CSRF. |
+| POST | `/api/v1/auth/login/` | Iniciar sesión. |
+| POST | `/api/v1/auth/refresh/` | Renovar el access token. |
+| POST | `/api/v1/auth/logout/` | Revocar el refresh token y cerrar sesión. |
+| GET | `/api/v1/auth/me/` | Consultar el usuario autenticado. |
+
+Antes de realizar operaciones POST protegidas por CSRF, el frontend debe llamar a `GET /api/v1/auth/csrf/` y enviar el valor recibido en la cabecera `X-XSRF-TOKEN`.
+
+### Inicio de sesión
+
+```json
+{
+  "email": "ana@example.com",
+  "password": "<contraseña>"
+}
+```
+
+Una autenticación exitosa devuelve HTTP 200, el access token y los datos del usuario. El refresh token se almacena exclusivamente en una cookie HttpOnly.
+
+Las credenciales incorrectas generan HTTP 401 y las solicitudes con campos obligatorios ausentes generan HTTP 400.
+
+Ejemplo de uso manual:
+
+~~~bash
+curl.exe -i http://127.0.0.1:8080/api/v1/auth/csrf/ \
+  -c csrf.cookies
+
+curl.exe -i -X POST http://127.0.0.1:8080/api/v1/auth/login/ \
+  -b csrf.cookies -c auth.cookies \
+  -H "Content-Type: application/json" \
+  -H "X-XSRF-TOKEN: <valor_csrf>" \
+  -d '{"email":"ana@example.com","password":"<contraseña>"}'
+~~~
+
+El navegador recibe automáticamente las cookies de la API. Para aplicaciones Angular, la cookie `XSRF-TOKEN` y la cabecera `X-XSRF-TOKEN` siguen la configuración predeterminada de HttpClient.
+
+### Seguridad
+
+- Access token con duración de 15 minutos.
+- Refresh token con duración de 24 horas.
+- Rotación y blacklist de refresh tokens.
+- Cookie de refresh `biogestor_refresh`.
+- Cookie CSRF `XSRF-TOKEN`.
+- Cabecera CSRF `X-XSRF-TOKEN`.
+- Autenticación de recursos protegidos mediante `Authorization: Bearer <access_token>`.
+- Protección CSRF obligatoria para login, refresh y logout.
+- Cookies Secure y HTTPS en producción.
+- Access y refresh tokens emitidos con el claim de tipo incluido por Simple JWT.
+
+El cierre de sesión revoca el refresh token y elimina su cookie. Los access tokens emitidos previamente conservan su validez hasta expirar.
+
+### Pruebas de autenticación
+
+```bash
+python manage.py test apps.users.test_auth
+```
+
+Para verificar la cobertura:
+
+```bash
+coverage run manage.py test
+coverage report --fail-under=70
+```
 
 ## Pruebas y calidad
 
@@ -549,9 +643,12 @@ Las credenciales del workflow son exclusivas de CI y no se deben reutilizar en o
 | POSTGRES_PASSWORD | Contraseña local de PostgreSQL. |
 | POSTGRES_HOST | Host de PostgreSQL desde el proceso Django. |
 | POSTGRES_PORT | Puerto de PostgreSQL. |
+| DJANGO_AUTH_COOKIE_SECURE | Activa `Secure` en las cookies CSRF y refresh. Debe ser `True` en producción sobre HTTPS. |
 
-En un entorno que no sea de desarrollo debe configurarse una clave segura, deshabilitar DJANGO_DEBUG y ajustar los hosts permitidos.
+En un entorno que no sea de desarrollo debe configurarse una clave segura, deshabilitar DJANGO_DEBUG, ajustar los hosts permitidos y activar `DJANGO_AUTH_COOKIE_SECURE=True`.
 
 ## Alcance actual
 
-Incluye el proyecto Django, la estructura modular base, variables de entorno de ejemplo, configuración de PostgreSQL, endpoints de estado de la aplicación y de la base de datos, los modelos de dominio `User` y `Dataset` con sus migraciones, los endpoints de catálogo, registro y detalle de datasets, la lista de usuarios activos, el comando `seed_data` de datos semilla de desarrollo, pruebas automatizadas y documentación de ejecución. No incluye todavía el resto de modelos de dominio, autenticación de BioGestor, autorización por roles, integración real con S3, contrato de ingesta de BioDynamics ni despliegue de producción.
+Incluye el proyecto Django, la estructura modular base, variables de entorno de ejemplo, configuración de PostgreSQL, endpoints de estado de la aplicación y de la base de datos, los modelos de dominio `User` y `Dataset` con sus migraciones, los endpoints autenticados de catálogo, registro y detalle de datasets, la lista autenticada de usuarios activos, autenticación JWT con cookie HttpOnly de refresh, protección CSRF, el comando `seed_data` de datos semilla de desarrollo, pruebas automatizadas y documentación de ejecución.
+
+No incluye todavía el resto de modelos de dominio, autorización por roles, integración real con S3, contrato de ingesta de BioDynamics ni despliegue de producción.
