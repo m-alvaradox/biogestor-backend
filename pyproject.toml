@@ -25,7 +25,10 @@ source = [
     "apps.users.auth_views",
     "apps.users.management.commands.set_user_password",
 ]
+# Paths relative to the repo root so diff-cover can match them with git diff.
+relative_files = true
 
 [tool.coverage.report]
 show_missing = true
+skip_empty = true
 fail_under = 70
