@@ -50,6 +50,7 @@ class CsrfView(PublicAuthView):
 
 class LoginView(PublicAuthView):
     def post(self, request):
+        enforce_csrf(request)
         serializer = LoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         email = serializer.validated_data["email"]

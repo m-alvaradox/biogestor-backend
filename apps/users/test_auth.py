@@ -182,21 +182,60 @@ class CsrfTests(APITestCase):
     def setUp(self):
         create_user_with_password()
         self.client = APIClient(enforce_csrf_checks=True)
-        self.client.post(
+
+    def login(self):
+        csrf = self.client.get(reverse("auth-csrf")).json()["csrf_token"]
+        return csrf, self.client.post(
+            reverse("auth-login"),
+            {"email": "ana@example.com", "password": PASSWORD},
+            format="json",
+            HTTP_X_XSRF_TOKEN=csrf,
+        )
+
+    def test_login_requires_csrf_token(self):
+        response = self.client.post(
             reverse("auth-login"),
             {"email": "ana@example.com", "password": PASSWORD},
             format="json",
         )
 
+        self.assertEqual(response.status_code, 403)
+
+    def test_login_rejects_invalid_csrf_token(self):
+        self.client.get(reverse("auth-csrf"))
+
+        response = self.client.post(
+            reverse("auth-login"),
+            {"email": "ana@example.com", "password": PASSWORD},
+            format="json",
+            HTTP_X_XSRF_TOKEN="token-invalido",
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_login_works_with_csrf_token_from_csrf_endpoint(self):
+        csrf, response = self.login()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(csrf)
+        self.assertIn(COOKIE, response.cookies)
+
     def test_refresh_and_logout_require_csrf_token(self):
+        _, login = self.login()
+        self.assertEqual(login.status_code, 200)
+
         for name in ["auth-refresh", "auth-logout"]:
             with self.subTest(name):
                 self.assertEqual(self.client.post(reverse(name)).status_code, 403)
 
     def test_refresh_works_with_csrf_token_from_csrf_endpoint(self):
-        csrf = self.client.get(reverse("auth-csrf")).json()["csrf_token"]
+        csrf, login = self.login()
+        self.assertEqual(login.status_code, 200)
 
-        response = self.client.post(reverse("auth-refresh"), HTTP_X_XSRF_TOKEN=csrf)
+        response = self.client.post(
+            reverse("auth-refresh"),
+            HTTP_X_XSRF_TOKEN=csrf,
+        )
 
         self.assertEqual(response.status_code, 200)
 
