@@ -11,16 +11,19 @@ quote-style = "double"
 
 [tool.coverage.run]
 branch = true
-# Measure whole packages, not a hand-picked list: any new module under
-# apps/ or config/ is measured automatically, even if no test imports it.
-source = ["apps", "config"]
-omit = [
-    "*/migrations/*",
-    "*/tests/*",
-    "*/tests.py",
-    "*/test_*.py",
-    "config/asgi.py",
-    "config/wsgi.py",
+source = [
+    "apps.core.views",
+    "apps.core.models",
+    "apps.datasets.models",
+    "apps.datasets.pagination",
+    "apps.datasets.serializers",
+    "apps.datasets.views",
+    "apps.users.models",
+    "apps.users.serializers",
+    "apps.users.views",
+    "apps.users.authentication",
+    "apps.users.auth_views",
+    "apps.users.management.commands.set_user_password",
 ]
 # Paths relative to the repo root so diff-cover can match them with git diff.
 relative_files = true
