@@ -10,6 +10,12 @@ from apps.users.models import User
 from .models import Dataset
 
 
+def create_admin():
+    return User.objects.create(
+        name="Admin de pruebas", email="admin-tests@example.com", role_id="administrator"
+    )
+
+
 def create_dataset(name, **fields):
     fields.setdefault("type", Dataset.DatasetType.AUDIO)
     return Dataset.objects.create(name=name, **fields)
@@ -19,6 +25,7 @@ def create_dataset(name, **fields):
 class DatasetListEndpointTests(APITestCase):
     def setUp(self):
         self.url = reverse("dataset-list")
+        self.client.force_authenticate(user=create_admin())
 
     def names(self, response):
         return [item["name"] for item in response.json()["results"]]
@@ -149,10 +156,12 @@ class DatasetListEndpointTests(APITestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertIn(next(iter(params)), response.json())
 
-    def test_is_available_without_authentication(self):
+    def test_requires_authentication(self):
+        self.client.force_authenticate(user=None)
+
         response = self.client.get(self.url)
 
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 401)
 
     def test_creates_dataset_with_required_fields(self):
         payload = {
@@ -272,6 +281,9 @@ class DatasetListEndpointTests(APITestCase):
 
 
 class DatasetDetailEndpointTests(APITestCase):
+    def setUp(self):
+        self.client.force_authenticate(user=create_admin())
+
     def url(self, pk):
         return reverse("dataset-detail", args=[pk])
 
@@ -380,12 +392,13 @@ class DatasetDetailEndpointTests(APITestCase):
 
         self.assertEqual(response.status_code, 404)
 
-    def test_is_available_without_authentication(self):
+    def test_requires_authentication(self):
         dataset = create_dataset("Cantos de aves")
+        self.client.force_authenticate(user=None)
 
         response = self.client.get(self.url(dataset.pk))
 
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 401)
 
     def test_rejects_write_methods(self):
         dataset = create_dataset("Cantos de aves")

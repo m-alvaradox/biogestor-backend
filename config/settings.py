@@ -1,6 +1,7 @@
 """Configuración base de Django para BioGestor."""
 
 import os
+from datetime import timedelta
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
@@ -114,10 +115,22 @@ STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-# Las futuras vistas DRF requerirán autenticación de manera predeterminada.
-# Los endpoints públicos deberán declararse explícitamente.
+# Las vistas DRF requieren autenticación JWT de manera predeterminada.
+# Los endpoints públicos deberán declararse explícitamente (AllowAny).
+# La autenticación JWT debe ir primero: así DRF responde 401 (y no 403)
+# cuando falta el token o no es válido.
 REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "apps.users.authentication.BioGestorJWTAuthentication",
+    ],
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
     ],
+}
+
+SIMPLE_JWT = {
+    "ACCESS_TOKEN_LIFETIME": timedelta(minutes=30),
+    "REFRESH_TOKEN_LIFETIME": timedelta(days=1),
+    "AUTH_HEADER_TYPES": ("Bearer",),
+    "UPDATE_LAST_LOGIN": False,
 }
