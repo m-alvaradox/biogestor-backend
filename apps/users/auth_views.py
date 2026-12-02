@@ -57,7 +57,11 @@ class LoginView(PublicAuthView):
         username = serializer.validated_data["username"]
         password = serializer.validated_data["password"]
 
-        profile = User.objects.select_related("account").filter(account__username=username).first()
+        profile = (
+            User.objects.select_related("account")
+            .filter(account__username__iexact=username)
+            .first()
+        )
         account = profile.account if profile else None
 
         # Same message for unknown username, wrong password or inactive user.

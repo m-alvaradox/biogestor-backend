@@ -72,7 +72,7 @@ En Windows PowerShell, copia el archivo con:
 Copy-Item .env.example .env
 ~~~
 
-Edita .env y coloca una clave de desarrollo propia y una contraseña local para PostgreSQL. El archivo .env se ignora desde Git y no debe subirse al repositorio.
+Edita .env y coloca una clave de desarrollo propia y una contraseña local para PostgreSQL. Para probar login por HTTP en local, conserva `DJANGO_AUTH_COOKIE_SECURE=False`; usa `True` solo con HTTPS. Esta opción afecta tanto la cookie CSRF como la cookie refresh. El archivo .env se ignora desde Git y no debe subirse al repositorio.
 
 ### 3. Iniciar PostgreSQL y el backend
 
@@ -513,25 +513,25 @@ Usuario según el diagrama de clases. Es un modelo de perfil de dominio asociado
 
 La plataforma utiliza autenticación JWT propia mediante Django REST Framework y Simple JWT.
 
-El inicio de sesión se realiza mediante **correo electrónico y contraseña**. El correo se compara sin distinguir mayúsculas y se requiere que tanto la cuenta como el perfil estén activos.
+El inicio de sesión se realiza mediante **nombre de usuario y contraseña**. El nombre de usuario no distingue mayúsculas y minúsculas; no puede contener `@` (aunque puede contener puntos) y se requiere que tanto la cuenta como el perfil estén activos.
 
 ### Configurar credenciales de desarrollo
 
 Después de aplicar las migraciones y ejecutar `seed_data`, se pueden asignar credenciales a un usuario existente:
 
 ```bash
-python manage.py set_user_password ana@example.com --username analima
+python manage.py set_user_password ana.lima@example.com --username analima
 ```
 
 Si se utiliza Docker:
 
 ```bash
-docker compose exec backend python manage.py set_user_password ana@example.com --username analima
+docker compose exec backend python manage.py set_user_password ana.lima@example.com --username analima
 ```
 
 La contraseña se solicita de manera interactiva y se valida mediante los mecanismos de seguridad de Django.
 
-El argumento `--username` es opcional. Si no se proporciona, se conserva el nombre de usuario existente o se genera uno automáticamente para una cuenta nueva.
+El argumento `--username` es obligatorio al crear una cuenta; así se define explícitamente el nombre que se usará para iniciar sesión. Al actualizar la contraseña de una cuenta existente, es opcional y, si se omite, se conserva el nombre de usuario actual.
 
 ### Endpoints de autenticación
 
@@ -549,7 +549,7 @@ Antes de realizar operaciones POST protegidas por CSRF, el frontend debe llamar 
 
 ```json
 {
-  "email": "ana@example.com",
+  "username": "analima",
   "password": "<contraseña>"
 }
 ```
@@ -558,18 +558,12 @@ Una autenticación exitosa devuelve HTTP 200, el access token y los datos del us
 
 Las credenciales incorrectas generan HTTP 401 y las solicitudes con campos obligatorios ausentes generan HTTP 400.
 
-Ejemplo de uso manual:
+Ejemplo de uso manual en Windows PowerShell (copia el valor `csrf_token` de la primera respuesta):
 
-~~~bash
-curl.exe -i http://127.0.0.1:8080/api/v1/auth/csrf/ \
-  -c csrf.cookies
-
-curl.exe -i -X POST http://127.0.0.1:8080/api/v1/auth/login/ \
-  -b csrf.cookies -c auth.cookies \
-  -H "Content-Type: application/json" \
-  -H "X-XSRF-TOKEN: <valor_csrf>" \
-  -d '{"email":"ana@example.com","password":"<contraseña>"}'
-~~~
+```powershell
+curl.exe -i http://127.0.0.1:8080/api/v1/auth/csrf/ -c csrf.cookies
+curl.exe -i -X POST http://127.0.0.1:8080/api/v1/auth/login/ -b csrf.cookies -c auth.cookies -H "Content-Type: application/json" -H "X-XSRF-TOKEN: <valor_csrf>" -d '{"username":"analima","password":"<contraseña>"}'
+```
 
 El navegador recibe automáticamente las cookies de la API. Para aplicaciones Angular, la cookie `XSRF-TOKEN` y la cabecera `X-XSRF-TOKEN` siguen la configuración predeterminada de HttpClient.
 
@@ -643,7 +637,7 @@ Las credenciales del workflow son exclusivas de CI y no se deben reutilizar en o
 | POSTGRES_PASSWORD | Contraseña local de PostgreSQL. |
 | POSTGRES_HOST | Host de PostgreSQL desde el proceso Django. |
 | POSTGRES_PORT | Puerto de PostgreSQL. |
-| DJANGO_AUTH_COOKIE_SECURE | Activa `Secure` en las cookies CSRF y refresh. Debe ser `True` en producción sobre HTTPS. |
+| DJANGO_AUTH_COOKIE_SECURE | Activa `Secure` en las cookies CSRF y refresh. El ejemplo usa `False` para desarrollo local por HTTP; debe ser `True` en producción sobre HTTPS. |
 
 En un entorno que no sea de desarrollo debe configurarse una clave segura, deshabilitar DJANGO_DEBUG, ajustar los hosts permitidos y activar `DJANGO_AUTH_COOKIE_SECURE=True`.
 

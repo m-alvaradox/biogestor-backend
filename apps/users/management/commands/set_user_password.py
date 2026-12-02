@@ -3,8 +3,8 @@
 Usage:
     python manage.py set_user_password ana@example.com --username analima
 
-The password is requested interactively and validated using
-AUTH_PASSWORD_VALIDATORS.
+The password is requested interactively so it does not appear in shell history,
+and validated using AUTH_PASSWORD_VALIDATORS.
 """
 
 import getpass
@@ -28,7 +28,7 @@ class Command(BaseCommand):
         )
         parser.add_argument(
             "--username",
-            help="Nombre de usuario para iniciar sesión.",
+            help="Nombre de usuario para iniciar sesión (obligatorio si aún no hay cuenta).",
         )
 
     def handle(self, *args, email, username=None, **options):
@@ -37,11 +37,25 @@ class Command(BaseCommand):
         if profile is None:
             raise CommandError(f"No existe un usuario con el correo {email}.")
 
+        if profile.account is None and username is None:
+            raise CommandError("Debes proporcionar --username para crear una cuenta.")
+
         account_model = get_user_model()
-        account = profile.account or account_model(username=f"user-{profile.pk}")
+        account = profile.account or account_model()
 
         if username is not None:
-            account.username = username.strip()
+            username = username.strip()
+            if "@" in username:
+                raise CommandError("El nombre de usuario no puede contener '@'.")
+            if (
+                account_model.objects.filter(username__iexact=username)
+                .exclude(pk=account.pk)
+                .exists()
+            ):
+                raise CommandError(
+                    "Ya existe ese nombre de usuario, sin distinguir mayúsculas y minúsculas."
+                )
+            account.username = username
 
         account.email = profile.email
 

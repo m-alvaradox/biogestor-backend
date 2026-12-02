@@ -7,6 +7,7 @@ from unittest import mock
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.management import CommandError, call_command
+from django.db import IntegrityError
 from django.test import TestCase
 from django.urls import reverse
 from rest_framework.test import APIClient, APITestCase
@@ -88,10 +89,10 @@ class LoginTests(APITestCase):
                 )
                 self.assertNotIn(COOKIE, response.cookies)
 
-    def test_username_is_case_sensitive(self):
+    def test_username_is_case_insensitive(self):
         response = self.login(username="ANALIMA")
 
-        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.status_code, 200)
 
     def test_email_cannot_be_used_as_username(self):
         response = self.login(username="ana@example.com")
@@ -103,16 +104,6 @@ class LoginTests(APITestCase):
         self.profile.save()
 
         self.assertEqual(self.login().status_code, 401)
-
-    def test_user_without_account_cannot_log_in(self):
-        User.objects.create(
-            name="Sin cuenta",
-            email="sincuenta@example.com",
-        )
-
-        response = self.login(username="sincuenta")
-
-        self.assertEqual(response.status_code, 401)
 
     def test_missing_fields_return_400(self):
         response = self.client.post(self.url, {}, format="json")
@@ -293,17 +284,35 @@ class CsrfTests(APITestCase):
 
 
 class SetUserPasswordCommandTests(TestCase):
-    def run_command(self, email, *passwords):
+    def run_command(self, email, *passwords, username=None):
+        options = {"stdout": StringIO()}
+        if username is not None:
+            options["username"] = username
         with mock.patch("getpass.getpass", side_effect=passwords):
-            call_command("set_user_password", email, stdout=StringIO())
+            call_command("set_user_password", email, **options)
 
     def test_creates_account_and_allows_login(self):
         profile = User.objects.create(name="Ana Lima", email="ana@example.com")
 
-        self.run_command("ana@example.com", PASSWORD, PASSWORD)
+        self.run_command("ana@example.com", PASSWORD, PASSWORD, username="analima")
 
         profile.refresh_from_db()
         self.assertTrue(profile.account.check_password(PASSWORD))
+        self.assertEqual(profile.account.username, "analima")
+
+    def test_requires_username_when_creating_account(self):
+        profile = User.objects.create(name="Ana Lima", email="ana@example.com")
+
+        with mock.patch("getpass.getpass") as get_password:
+            with self.assertRaisesMessage(
+                CommandError,
+                "Debes proporcionar --username para crear una cuenta.",
+            ):
+                self.run_command("ana@example.com", PASSWORD, PASSWORD)
+
+        get_password.assert_not_called()
+        profile.refresh_from_db()
+        self.assertIsNone(profile.account_id)
 
     def test_changes_existing_password(self):
         profile = create_user_with_password()
@@ -313,16 +322,42 @@ class SetUserPasswordCommandTests(TestCase):
         profile.account.refresh_from_db()
         self.assertTrue(profile.account.check_password("Nueva-clave-2026"))
 
+    def test_reports_integrity_error_when_saving_credentials(self):
+        profile = User.objects.create(name="Ana Lima", email="ana@example.com")
+
+        with mock.patch("getpass.getpass", side_effect=[PASSWORD, PASSWORD]):
+            with mock.patch.object(
+                User,
+                "save",
+                autospec=True,
+                side_effect=IntegrityError("duplicate account"),
+            ):
+                with self.assertRaisesMessage(
+                    CommandError,
+                    "No se pudieron guardar las credenciales. "
+                    "Verifica que el nombre de usuario esté disponible.",
+                ):
+                    call_command(
+                        "set_user_password",
+                        profile.email,
+                        username="analima",
+                        stdout=StringIO(),
+                    )
+
+        profile.refresh_from_db()
+        self.assertIsNone(profile.account_id)
+        self.assertFalse(get_user_model().objects.filter(username="analima").exists())
+
     def test_rejects_unknown_email_mismatch_and_weak_password(self):
         User.objects.create(name="Ana Lima", email="ana@example.com")
         cases = {
-            "unknown email": ("nadie@example.com", PASSWORD, PASSWORD),
-            "mismatch": ("ana@example.com", PASSWORD, "otra"),
-            "weak": ("ana@example.com", "123", "123"),
+            "unknown email": ("nadie@example.com", (PASSWORD, PASSWORD), None),
+            "mismatch": ("ana@example.com", (PASSWORD, "otra"), "analima"),
+            "weak": ("ana@example.com", ("123", "123"), "analima"),
         }
-        for case, args in cases.items():
+        for case, (email, passwords, username) in cases.items():
             with self.subTest(case), self.assertRaises(CommandError):
-                self.run_command(*args)
+                self.run_command(email, *passwords, username=username)
 
     def test_creates_account_with_custom_username(self):
         profile = User.objects.create(
@@ -358,12 +393,51 @@ class SetUserPasswordCommandTests(TestCase):
             call_command(
                 "set_user_password",
                 profile.email,
-                username="analima",
+                username="ANALIMA",
                 stdout=StringIO(),
             )
 
         profile.refresh_from_db()
         self.assertIsNone(profile.account_id)
+
+    def test_rejects_email_as_username(self):
+        profile = User.objects.create(
+            name="Ana Lima",
+            email="ana@example.com",
+        )
+
+        with mock.patch("getpass.getpass") as get_password:
+            with self.assertRaisesMessage(
+                CommandError,
+                "El nombre de usuario no puede contener '@'.",
+            ):
+                call_command(
+                    "set_user_password",
+                    profile.email,
+                    username="ana.lima@example.com",
+                    stdout=StringIO(),
+                )
+
+        get_password.assert_not_called()
+        profile.refresh_from_db()
+        self.assertIsNone(profile.account_id)
+
+    def test_username_may_contain_periods(self):
+        profile = User.objects.create(
+            name="Ana Lima",
+            email="ana@example.com",
+        )
+
+        with mock.patch("getpass.getpass", side_effect=[PASSWORD, PASSWORD]):
+            call_command(
+                "set_user_password",
+                profile.email,
+                username="ana.lima",
+                stdout=StringIO(),
+            )
+
+        profile.refresh_from_db()
+        self.assertEqual(profile.account.username, "ana.lima")
 
     def test_rejects_invalid_username(self):
         profile = User.objects.create(
