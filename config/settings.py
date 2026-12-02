@@ -154,8 +154,7 @@ AUTH_REFRESH_COOKIE_SECURE = os.getenv("DJANGO_AUTH_COOKIE_SECURE", "true").stri
 }
 if not DEBUG and not AUTH_REFRESH_COOKIE_SECURE:
     raise ImproperlyConfigured(
-        "DJANGO_AUTH_COOKIE_SECURE debe estar activado "
-        "cuando DJANGO_DEBUG está desactivado."
+        "DJANGO_AUTH_COOKIE_SECURE debe estar activado cuando DJANGO_DEBUG está desactivado."
     )
 
 # Nombres que Angular (HttpClient) usa por defecto para la protección CSRF.
