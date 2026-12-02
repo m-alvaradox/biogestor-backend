@@ -17,7 +17,7 @@ Django 5.2 es una versión LTS. Las versiones de dependencias están fijadas en 
 
 ## Estructura del proyecto
 
-~~~text
+```text
 .
 ├── apps/
 │   ├── audit/          # Auditoría funcional
@@ -38,7 +38,7 @@ Django 5.2 es una versión LTS. Las versiones de dependencias están fijadas en 
 ├── manage.py
 ├── requirements.txt
 └── requirements-dev.txt
-~~~
+```
 
 Los módulos de dominio se dejan preparados como aplicaciones Django y sus modelos se implementan por tareas. Ya están implementados `users` (modelo `User`) y `datasets` (modelo `Dataset`), además de los endpoints transversales de comprobación de estado de la aplicación y de la base de datos. El resto de módulos se implementará en tareas posteriores.
 
@@ -52,44 +52,44 @@ Los módulos de dominio se dejan preparados como aplicaciones Django y sus model
 
 ### 1. Clonar el repositorio
 
-~~~bash
+```bash
 git clone https://github.com/m-alvaradox/biogestor-backend.git
 cd biogestor-backend
 git switch develop
-~~~
+```
 
 No hace falta instalar Python ni PostgreSQL: el backend y la base de datos se ejecutan en contenedores con Docker.
 
 ### 2. Configurar el entorno
 
-~~~bash
+```bash
 cp .env.example .env
-~~~
+```
 
 En Windows PowerShell, copia el archivo con:
 
-~~~powershell
+```powershell
 Copy-Item .env.example .env
-~~~
+```
 
-Edita .env y coloca una clave de desarrollo propia y una contraseña local para PostgreSQL. Para probar login por HTTP en local, conserva `DJANGO_AUTH_COOKIE_SECURE=False`; usa `True` solo con HTTPS. Esta opción afecta tanto la cookie CSRF como la cookie refresh. El archivo .env se ignora desde Git y no debe subirse al repositorio.
+Edita .env y coloca una clave de desarrollo propia y una contraseña local para PostgreSQL. Para probar el login por HTTP en desarrollo local, configura `DJANGO_DEBUG=True` y `DJANGO_AUTH_COOKIE_SECURE=False`. Con `DJANGO_DEBUG=False`, usa HTTPS y `DJANGO_AUTH_COOKIE_SECURE=True`. Esta opción afecta tanto la cookie CSRF como la cookie refresh. El archivo .env se ignora desde Git y no debe subirse al repositorio.
 
 ### 3. Iniciar PostgreSQL y el backend
 
-~~~bash
+```bash
 docker compose up --build -d
 docker compose ps
-~~~
+```
 
 La configuración expone PostgreSQL únicamente en la interfaz local, en el puerto indicado por POSTGRES_PORT (5432 por defecto). Dentro de Docker, el backend se conecta al servicio `db`: POSTGRES_HOST se sobrescribe a `db`, por lo que el valor de .env solo aplica si ejecutas Django fuera de Docker.
 
 ### 4. Validar y preparar la base de datos
 
-~~~bash
+```bash
 docker compose exec backend python manage.py check
 docker compose exec backend python manage.py migrate
 docker compose exec backend python manage.py shell -c "from django.db import connection; connection.ensure_connection(); print('Conexión OK')"
-~~~
+```
 
 Si se imprime `Conexión OK` y las migraciones se aplican, el backend se conecta correctamente a PostgreSQL. También puedes comprobarlo con `GET /api/v1/health/db/` (ver "Endpoints de estado").
 
@@ -108,10 +108,10 @@ El backend queda disponible en http://127.0.0.1:8080/ con el servidor de desarro
 
 Para ver los registros del backend o detener el entorno:
 
-~~~bash
+```bash
 docker compose logs -f backend
 docker compose down        # detiene los contenedores y conserva los datos
-~~~
+```
 
 No uses `docker compose down -v` como solución general: elimina el volumen de PostgreSQL y todos sus datos.
 
@@ -119,10 +119,10 @@ No uses `docker compose down -v` como solución general: elimina el volumen de P
 
 El comando `seed_data` puebla la base local con datos ficticios para que Frontend y Backend prueben contra la misma información. Siembra usuarios y datasets; las versiones, los modelos de ML, los experimentos y las observaciones se siembran cuando existan sus modelos (mientras tanto se omiten con una advertencia).
 
-~~~bash
+```bash
 docker compose exec backend python manage.py migrate
 docker compose exec backend python manage.py seed_data
-~~~
+```
 
 - Es idempotente: ejecutarlo varias veces no genera duplicados.
 - Solo se ejecuta con `DJANGO_DEBUG` activo; con `DEBUG=False` se niega, salvo que se use `--force`.
@@ -134,26 +134,26 @@ Detalle de los datos incluidos, verificación y cómo agregar entidades: [docs/S
 
 ### Estado de la aplicación
 
-~~~http
+```http
 GET /api/v1/health/
-~~~
+```
 
 Respuesta esperada (HTTP 200):
 
-~~~json
+```json
 {
   "status": "ok",
   "service": "biogestor-backend"
 }
-~~~
+```
 
 Este endpoint solo comprueba que la aplicación HTTP está respondiendo. **No consulta PostgreSQL, a propósito**: el CI lo usa para verificar la imagen Docker sin base de datos.
 
 ### Estado de la base de datos
 
-~~~http
+```http
 GET /api/v1/health/db/
-~~~
+```
 
 Ejecuta una consulta mínima (`SELECT 1`) contra PostgreSQL.
 
@@ -164,10 +164,10 @@ Aún no verifica S3 ni BioDynamics; esas comprobaciones se añadirán cuando se 
 
 ### Ejemplos desde terminal
 
-~~~bash
+```bash
 curl -i http://127.0.0.1:8080/api/v1/health/
 curl -i http://127.0.0.1:8080/api/v1/health/db/
-~~~
+```
 
 En Windows PowerShell usa `curl.exe` en lugar de `curl`.
 
@@ -177,28 +177,40 @@ Los métodos no admitidos en los endpoints de comprobación de estado reciben HT
 
 ## Catálogo de datasets
 
-~~~http
+Asigna a `ACCESS_TOKEN` el valor del campo `access` devuelto por el [inicio de sesión](#inicio-de-sesión).
+
+```bash
+export ACCESS_TOKEN='<access_token>'
+```
+
+En Windows PowerShell, usa `$env:ACCESS_TOKEN = '<access_token>'` y ejecuta los ejemplos con `curl.exe`. Para los comandos de varias líneas, sustituye las barras invertidas de continuación por acentos graves de PowerShell.
+
+```http
 GET /api/v1/datasets/
+Authorization: Bearer <access_token>
+
 POST /api/v1/datasets/
-~~~
+Authorization: Bearer <access_token>
+
+```
 
 El método GET lista los datasets registrados en PostgreSQL, paginados y ordenados del más reciente al más antiguo. Requiere un access token JWT válido enviado mediante `Authorization: Bearer <access_token>`.
 
-| Parámetro | Descripción |
-| --- | --- |
-| `page` | Número de página (por defecto 1). Una página inexistente responde 404. |
-| `page_size` | Resultados por página (por defecto 10, máximo 100). |
-| `search` | Busca en nombre, descripción y especie, sin distinguir mayúsculas. |
-| `type` | `audio`, `image`, `video`, `csv`, `text` u `other`. |
-| `status` | `active`, `processing`, `archived` o `error`. |
-| `owner` | Id del responsable. |
-| `ordering` | `name`, `created_at`, `capture_date` o `type`; con `-` delante es descendente. Por defecto `-created_at`. |
+| Parámetro    | Descripción                                                                                                          |
+| ------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `page`      | Número de página (por defecto 1). Una página inexistente responde 404.                                             |
+| `page_size` | Resultados por página (por defecto 10, máximo 100).                                                                 |
+| `search`    | Busca en nombre, descripción y especie, sin distinguir mayúsculas.                                                  |
+| `type`      | `audio`, `image`, `video`, `csv`, `text` u `other`.                                                       |
+| `status`    | `active`, `processing`, `archived` o `error`.                                                                 |
+| `owner`     | Id del responsable.                                                                                                   |
+| `ordering`  | `name`, `created_at`, `capture_date` o `type`; con `-` delante es descendente. Por defecto `-created_at`. |
 
 Todos los parámetros son opcionales y se pueden combinar. Un valor no válido en `type`, `status` u `owner` responde HTTP 400 indicando el parámetro.
 
 Respuesta (HTTP 200):
 
-~~~json
+```json
 {
   "count": 1,
   "next": null,
@@ -214,40 +226,42 @@ Respuesta (HTTP 200):
     }
   ]
 }
-~~~
+```
 
 `owner` es el usuario responsable (`id` y `name`) o `null` si el dataset no tiene uno.
 
-~~~bash
-curl -i http://127.0.0.1:8080/api/v1/datasets/
-curl -i "http://127.0.0.1:8080/api/v1/datasets/?type=audio&ordering=name&page_size=5"
-curl -i "http://127.0.0.1:8080/api/v1/datasets/?search=camaron"
-~~~
+```bash
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" http://127.0.0.1:8080/api/v1/datasets/
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" "http://127.0.0.1:8080/api/v1/datasets/?type=audio&ordering=name&page_size=5"
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" "http://127.0.0.1:8080/api/v1/datasets/?search=camaron"
+```
 
 ### Registro de dataset
 
 ```http
 POST /api/v1/datasets/
+Authorization: Bearer <access_token>
+
 ```
 
 Registra un nuevo dataset en PostgreSQL mediante sus metadatos y la referencia a su almacenamiento existente. Este endpoint no sube archivos a S3.
 
 **Campos de entrada:**
 
-| Campo | Obligatorio | Descripción |
-| --- | --- | --- |
-| `name` | Sí | Nombre del dataset. Máximo 150 caracteres. |
-| `type` | Sí | `audio`, `image`, `video`, `csv`, `text` u `other`. |
-| `status` | No | `active`, `processing`, `archived` o `error`. Por defecto: `active`. |
-| `owner` | No | ID de un usuario existente. |
-| `description` | No | Descripción del dataset. |
-| `species` | No | Especie asociada. |
-| `farm` | No | Granja o camaronera. |
-| `pool` | No | Piscina o estanque. |
-| `capture_date` | No | Fecha de captura. No puede ser futura. |
-| `license` | No | Licencia del dataset. |
-| `type_metadata` | No | JSON con información específica del tipo. |
-| `storage` | No | Objeto con los datos de almacenamiento. |
+| Campo             | Obligatorio | Descripción                                                                   |
+| ----------------- | ----------- | ------------------------------------------------------------------------------ |
+| `name`          | Sí         | Nombre del dataset. Máximo 150 caracteres.                                    |
+| `type`          | Sí         | `audio`, `image`, `video`, `csv`, `text` u `other`.                |
+| `status`        | No          | `active`, `processing`, `archived` o `error`. Por defecto: `active`. |
+| `owner`         | No          | ID de un usuario existente.                                                    |
+| `description`   | No          | Descripción del dataset.                                                      |
+| `species`       | No          | Especie asociada.                                                              |
+| `farm`          | No          | Granja o camaronera.                                                           |
+| `pool`          | No          | Piscina o estanque.                                                            |
+| `capture_date`  | No          | Fecha de captura. No puede ser futura.                                         |
+| `license`       | No          | Licencia del dataset.                                                          |
+| `type_metadata` | No          | JSON con información específica del tipo.                                    |
+| `storage`       | No          | Objeto con los datos de almacenamiento.                                        |
 
 El objeto `storage` admite los siguientes campos:
 
@@ -288,17 +302,17 @@ Devuelve el dataset registrado, incluyendo su identificador, fecha de creación,
 
 **Respuestas de error:**
 
-| Código HTTP | Descripción |
-| --- | --- |
+| Código HTTP        | Descripción                                                                                                 |
+| ------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `400 Bad Request` | Datos inválidos, campos obligatorios ausentes, fecha futura, usuario inexistente o referencia S3 duplicada. |
-| `404 Not Found` | El registro está deshabilitado cuando `DEBUG=False`. |
+| `404 Not Found`   | El registro está deshabilitado cuando `DEBUG=False`.                                                      |
 
 **Restricción de seguridad:** el endpoint de escritura solo está habilitado en el entorno de desarrollo (`DEBUG=True`) y requiere autenticación JWT.
 
 **Ejemplo de uso:**
 
 ```bash
-curl -i -X POST http://127.0.0.1:8080/api/v1/datasets/ \
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" -X POST http://127.0.0.1:8080/api/v1/datasets/ \
   -H "Content-Type: application/json" \
   -d '{
     "name": "Grabaciones de camarón",
@@ -307,17 +321,24 @@ curl -i -X POST http://127.0.0.1:8080/api/v1/datasets/ \
   }'
 ```
 
-
 ## Detalle de dataset
 
 ```http
 GET /api/v1/datasets/<id>/
+Authorization: Bearer <access_token>
+
 PUT /api/v1/datasets/<id>/
+Authorization: Bearer <access_token>
+
 PATCH /api/v1/datasets/<id>/
+Authorization: Bearer <access_token>
+
 DELETE /api/v1/datasets/<id>/
+Authorization: Bearer <access_token>
+
 ```
 
-Permite consultar, actualizar y eliminar un dataset existente.
+Permite consultar, actualizar y eliminar un dataset existente. Todos los métodos requieren un access token JWT válido.
 
 - **GET:** devuelve los campos del catálogo, metadata y almacenamiento.
 - **PUT:** reemplaza los datos editables del dataset. Requiere los campos obligatorios `name` y `type`.
@@ -368,9 +389,9 @@ Las operaciones PUT, PATCH y DELETE solamente están habilitadas cuando `DEBUG=T
 **Ejemplos de consulta:**
 
 ```bash
-curl -i http://127.0.0.1:8080/api/v1/datasets/1/
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" http://127.0.0.1:8080/api/v1/datasets/1/
 
-curl -i http://127.0.0.1:8080/api/v1/datasets/999999/
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" http://127.0.0.1:8080/api/v1/datasets/999999/
 ```
 
 ### Actualizar dataset mediante PUT
@@ -380,7 +401,7 @@ PUT reemplaza los datos editables del dataset. Los campos obligatorios `name` y 
 **Ejemplo de solicitud:**
 
 ```bash
-curl -i -X PUT http://127.0.0.1:8080/api/v1/datasets/1/ \
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" -X PUT http://127.0.0.1:8080/api/v1/datasets/1/ \
   -H "Content-Type: application/json" \
   -d '{
     "name": "Dataset actualizado",
@@ -400,7 +421,7 @@ PATCH permite modificar parcialmente un dataset. Los campos que no se envían co
 **Ejemplo de solicitud:**
 
 ```bash
-curl -i -X PATCH http://127.0.0.1:8080/api/v1/datasets/1/ \
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" -X PATCH http://127.0.0.1:8080/api/v1/datasets/1/ \
   -H "Content-Type: application/json" \
   -d '{
     "description": "Nueva descripción del dataset",
@@ -417,7 +438,7 @@ DELETE elimina el registro del dataset de PostgreSQL.
 **Ejemplo de solicitud:**
 
 ```bash
-curl -i -X DELETE http://127.0.0.1:8080/api/v1/datasets/1/
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" -X DELETE http://127.0.0.1:8080/api/v1/datasets/1/
 ```
 
 **Respuesta exitosa:** HTTP 204 No Content.
@@ -426,13 +447,13 @@ La eliminación afecta únicamente al registro de PostgreSQL. No elimina los arc
 
 ### Validaciones y respuestas HTTP
 
-| Código HTTP | Descripción |
-|---|---|
-| `200 OK` | Consulta o actualización exitosa. |
-| `204 No Content` | Eliminación exitosa, sin contenido en la respuesta. |
-| `400 Bad Request` | Datos inválidos, campos obligatorios ausentes en PUT, fecha de captura futura o referencia S3 duplicada. |
-| `404 Not Found` | Dataset inexistente o modificación/eliminación deshabilitada cuando `DEBUG=False`. |
-| `405 Method Not Allowed` | Método HTTP no permitido para el endpoint. |
+| Código HTTP               | Descripción                                                                                              |
+| -------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `200 OK`                 | Consulta o actualización exitosa.                                                                        |
+| `204 No Content`         | Eliminación exitosa, sin contenido en la respuesta.                                                      |
+| `400 Bad Request`        | Datos inválidos, campos obligatorios ausentes en PUT, fecha de captura futura o referencia S3 duplicada. |
+| `404 Not Found`          | Dataset inexistente o modificación/eliminación deshabilitada cuando `DEBUG=False`.                    |
+| `405 Method Not Allowed` | Método HTTP no permitido para el endpoint.                                                               |
 
 ### Consideraciones de seguridad
 
@@ -442,15 +463,17 @@ La autorización por permisos o roles específicos aún se debe implementar ante
 
 ## Usuarios
 
-~~~http
+```http
 GET /api/v1/users/
-~~~
+Authorization: Bearer <access_token>
+
+```
 
 Lista los usuarios activos que pueden asignarse como investigador responsable de un dataset, ordenados por nombre y sin paginación. Requiere autenticación JWT. Los usuarios con `status = inactive` no aparecen y los métodos distintos de GET responden HTTP 405.
 
 Respuesta (HTTP 200):
 
-~~~json
+```json
 [
   {
     "id": 2,
@@ -469,13 +492,13 @@ Respuesta (HTTP 200):
     "status": "active"
   }
 ]
-~~~
+```
 
 Cada elemento incluye el correo (`email`), rol (`role`), departamento (`dept`) y estado (`status`) del usuario. En el catálogo y en el detalle de datasets, `owner` conserva su forma resumida (`id` y `name`). El `id` es el valor que recibe `owner` en `POST /api/v1/datasets/`.
 
-~~~bash
-curl -i http://127.0.0.1:8080/api/v1/users/
-~~~
+```bash
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" http://127.0.0.1:8080/api/v1/users/
+```
 
 ## Modelos de dominio
 
@@ -483,17 +506,17 @@ curl -i http://127.0.0.1:8080/api/v1/users/
 
 Representa un conjunto de datos registrado en BioGestor. **BioGestor no sube ni copia archivos**: solo guarda la referencia a un objeto o carpeta que ya existe en S3, junto con su metadata.
 
-| Campo | Tipo | Obligatorio | Regla |
-| --- | --- | --- | --- |
-| `name` | texto (150) | sí | |
-| `type` | `DatasetType` | sí | audio, image, video, csv, text, other |
-| `status` | `Status` | no | active (por defecto), processing, archived, error |
-| `owner` | → `users.User` | no | no se puede borrar un usuario que tiene datasets |
-| `capture_date` | fecha | no | si se registra, no puede ser futura |
-| `s3_uri` | texto (1024) | no | no se puede repetir la misma referencia |
-| `farm`, `pool`, `species`, `license`, `description` | texto | no | |
-| `file_format`, `size_bytes`, `file_count`, `type_metadata` | varios | no | `type_metadata` guarda datos propios de cada tipo (JSON) |
-| `created_at`, `updated_at` | fecha y hora | automáticos | |
+| Campo                                                              | Tipo              | Obligatorio  | Regla                                                      |
+| ------------------------------------------------------------------ | ----------------- | ------------ | ---------------------------------------------------------- |
+| `name`                                                           | texto (150)       | sí          |                                                            |
+| `type`                                                           | `DatasetType`   | sí          | audio, image, video, csv, text, other                      |
+| `status`                                                         | `Status`        | no           | active (por defecto), processing, archived, error          |
+| `owner`                                                          | → `users.User` | no           | no se puede borrar un usuario que tiene datasets           |
+| `capture_date`                                                   | fecha             | no           | si se registra, no puede ser futura                        |
+| `s3_uri`                                                         | texto (1024)      | no           | no se puede repetir la misma referencia                    |
+| `farm`, `pool`, `species`, `license`, `description`      | texto             | no           |                                                            |
+| `file_format`, `size_bytes`, `file_count`, `type_metadata` | varios            | no           | `type_metadata` guarda datos propios de cada tipo (JSON) |
+| `created_at`, `updated_at`                                     | fecha y hora      | automáticos |                                                            |
 
 La fecha de captura y la referencia única de S3 se validan con `full_clean()` y también como restricciones en PostgreSQL. Django no ejecuta `full_clean()` al llamar a `save()`, por lo que los formularios y la futura API deben llamarlo antes de guardar.
 
@@ -501,13 +524,13 @@ La fecha de captura y la referencia única de S3 se validan con `full_clean()` y
 
 Usuario según el diagrama de clases. Es un modelo de perfil de dominio asociado a una cuenta de autenticación de Django mediante `account`. La cuenta guarda las credenciales y el perfil contiene los datos funcionales expuestos por la API.
 
-| Campo | Tipo | Obligatorio | Regla |
-| --- | --- | --- | --- |
-| `name` | texto (150) | sí | |
-| `email` | correo | sí | único |
-| `role` | `UserRole` | no | por ahora solo `administrator` (por defecto) |
-| `dept` | texto (100) | no | |
-| `status` | `UserStatus` | no | active (por defecto), inactive |
+| Campo      | Tipo           | Obligatorio | Regla                                          |
+| ---------- | -------------- | ----------- | ---------------------------------------------- |
+| `name`   | texto (150)    | sí         |                                                |
+| `email`  | correo         | sí         | único                                         |
+| `role`   | `UserRole`   | no          | por ahora solo `administrator` (por defecto) |
+| `dept`   | texto (100)    | no          |                                                |
+| `status` | `UserStatus` | no          | active (por defecto), inactive                 |
 
 ## Autenticación de BioGestor
 
@@ -535,13 +558,13 @@ El argumento `--username` es obligatorio al crear una cuenta; así se define exp
 
 ### Endpoints de autenticación
 
-| Método | Endpoint | Descripción |
-|---|---|---|
-| GET | `/api/v1/auth/csrf/` | Obtener la protección CSRF. |
-| POST | `/api/v1/auth/login/` | Iniciar sesión. |
-| POST | `/api/v1/auth/refresh/` | Renovar el access token. |
-| POST | `/api/v1/auth/logout/` | Revocar el refresh token y cerrar sesión. |
-| GET | `/api/v1/auth/me/` | Consultar el usuario autenticado. |
+| Método | Endpoint                  | Descripción                               |
+| ------- | ------------------------- | ------------------------------------------ |
+| GET     | `/api/v1/auth/csrf/`    | Obtener la protección CSRF.               |
+| POST    | `/api/v1/auth/login/`   | Iniciar sesión.                           |
+| POST    | `/api/v1/auth/refresh/` | Renovar el access token.                   |
+| POST    | `/api/v1/auth/logout/`  | Revocar el refresh token y cerrar sesión. |
+| GET     | `/api/v1/auth/me/`      | Consultar el usuario autenticado.          |
 
 Antes de realizar operaciones POST protegidas por CSRF, el frontend debe llamar a `GET /api/v1/auth/csrf/` y enviar el valor recibido en la cabecera `X-XSRF-TOKEN`.
 
@@ -558,6 +581,8 @@ Una autenticación exitosa devuelve HTTP 200, el access token y los datos del us
 
 Las credenciales incorrectas generan HTTP 401 y las solicitudes con campos obligatorios ausentes generan HTTP 400.
 
+La búsqueda del nombre de usuario debe identificar un único perfil. Si varios nombres coinciden al ignorar mayúsculas y minúsculas, el backend rechaza el login con el mismo HTTP 401 y mensaje genérico que usa para credenciales incorrectas. Ante un nombre inexistente o ambiguo, Django calcula el hash de la contraseña recibida en una cuenta temporal en memoria. Ese cálculo reduce las diferencias de tiempo respecto a verificar la contraseña de una cuenta existente.
+
 Ejemplo de uso manual en Windows PowerShell (copia el valor `csrf_token` de la primera respuesta):
 
 ```powershell
@@ -566,6 +591,22 @@ curl.exe -i -X POST http://127.0.0.1:8080/api/v1/auth/login/ -b csrf.cookies -c 
 ```
 
 El navegador recibe automáticamente las cookies de la API. Para aplicaciones Angular, la cookie `XSRF-TOKEN` y la cabecera `X-XSRF-TOKEN` siguen la configuración predeterminada de HttpClient.
+
+### Consultar el usuario autenticado
+
+Envía el campo `access` de la respuesta del login en la cabecera `Authorization`.
+
+```bash
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" http://127.0.0.1:8080/api/v1/auth/me/
+```
+
+### Límite de solicitudes de login
+
+`POST /api/v1/auth/login/` admite **5 solicitudes por minuto por IP**, incluidas las exitosas y las fallidas. Al superar el límite dentro de la ventana, Django REST Framework responde **HTTP 429 Too Many Requests**. El cliente puede volver a intentar cuando haya cupo en la ventana.
+
+- El historial de solicitudes se guarda en la caché predeterminada de Django. Con la caché local en memoria, cada proceso lleva su propio historial y lo pierde al reiniciar. Una caché compartida, como Redis, permite compartirlo entre procesos y réplicas. Como las actualizaciones de DRF no son atómicas, bajo concurrencia pueden admitirse solicitudes por encima del límite.
+- Con `REST_FRAMEWORK["NUM_PROXIES"] = 0`, DRF toma la IP de la conexión directa (`REMOTE_ADDR`) e ignora `X-Forwarded-For`. Detrás de un proxy inverso, varios clientes pueden compartir el límite de la IP del proxy. Los clientes que salen por una misma IP pública también comparten el límite.
+- Si el despliegue necesita identificar clientes detrás de proxies, ajusta `NUM_PROXIES` a la cadena real de proxies de confianza. Configura el proxy de entrada para descartar las cabeceras de reenvío del cliente y generar las cabeceras confiables. Limita el acceso directo al backend según esa topología.
 
 ### Seguridad
 
@@ -577,7 +618,7 @@ El navegador recibe automáticamente las cookies de la API. Para aplicaciones An
 - Cabecera CSRF `X-XSRF-TOKEN`.
 - Autenticación de recursos protegidos mediante `Authorization: Bearer <access_token>`.
 - Protección CSRF obligatoria para login, refresh y logout.
-- Cookies Secure y HTTPS en producción.
+- HTTPS y cookies CSRF y refresh con el atributo `Secure` cuando `DEBUG=False`. Django rechaza al arrancar la combinación `DEBUG=False` y `DJANGO_AUTH_COOKIE_SECURE=False` mediante `ImproperlyConfigured`.
 - Access y refresh tokens emitidos con el claim de tipo incluido por Simple JWT.
 
 El cierre de sesión revoca el refresh token y elimina su cookie. Los access tokens emitidos previamente conservan su validez hasta expirar.
@@ -597,13 +638,13 @@ coverage report --fail-under=70
 
 ## Pruebas y calidad
 
-~~~bash
+```bash
 docker compose exec backend python manage.py test
 docker compose exec backend coverage run manage.py test
 docker compose exec backend coverage report --fail-under=70
 docker compose exec backend ruff check .
 docker compose exec backend ruff format --check .
-~~~
+```
 
 Las pruebas de los health checks no requieren que PostgreSQL esté disponible (la caída de la base se simula); ejecutar migraciones sí requiere una base de datos activa. Las pruebas de `users` y `datasets` usan la base temporal que crea el test runner de Django.
 
@@ -627,17 +668,17 @@ Las credenciales del workflow son exclusivas de CI y no se deben reutilizar en o
 
 ## Variables de entorno
 
-| Variable | Propósito |
-| --- | --- |
-| DJANGO_SECRET_KEY | Clave criptográfica de Django; no reutilizar la clave de ejemplo en producción. |
-| DJANGO_DEBUG | Activa o desactiva el modo de depuración. |
-| DJANGO_ALLOWED_HOSTS | Lista de hosts permitidos, separados por comas. |
-| POSTGRES_DB | Nombre de la base de datos. |
-| POSTGRES_USER | Usuario de PostgreSQL. |
-| POSTGRES_PASSWORD | Contraseña local de PostgreSQL. |
-| POSTGRES_HOST | Host de PostgreSQL desde el proceso Django. |
-| POSTGRES_PORT | Puerto de PostgreSQL. |
-| DJANGO_AUTH_COOKIE_SECURE | Activa `Secure` en las cookies CSRF y refresh. El ejemplo usa `False` para desarrollo local por HTTP; debe ser `True` en producción sobre HTTPS. |
+| Variable                  | Propósito                                                                                                                                              |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DJANGO_SECRET_KEY         | Clave criptográfica de Django; no reutilizar la clave de ejemplo en producción.                                                                       |
+| DJANGO_DEBUG              | Activa o desactiva el modo de depuración.                                                                                                              |
+| DJANGO_ALLOWED_HOSTS      | Lista de hosts permitidos, separados por comas.                                                                                                         |
+| POSTGRES_DB               | Nombre de la base de datos.                                                                                                                             |
+| POSTGRES_USER             | Usuario de PostgreSQL.                                                                                                                                  |
+| POSTGRES_PASSWORD         | Contraseña local de PostgreSQL.                                                                                                                        |
+| POSTGRES_HOST             | Host de PostgreSQL desde el proceso Django.                                                                                                             |
+| POSTGRES_PORT             | Puerto de PostgreSQL.                                                                                                                                   |
+| DJANGO_AUTH_COOKIE_SECURE | Activa `Secure` en las cookies CSRF y refresh. El valor predeterminado es `True`. El ejemplo usa `False` para desarrollo local por HTTP con `DJANGO_DEBUG=True`. Con `DJANGO_DEBUG=False` debe ser `True` y se debe usar HTTPS. |
 
 En un entorno que no sea de desarrollo debe configurarse una clave segura, deshabilitar DJANGO_DEBUG, ajustar los hosts permitidos y activar `DJANGO_AUTH_COOKIE_SECURE=True`.
 

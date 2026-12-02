@@ -1,11 +1,13 @@
 """Authentication tests (S2-07): valid and invalid login, refresh, logout and protection."""
 
+import time
 from datetime import timedelta
 from io import StringIO
 from unittest import mock
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.management import CommandError, call_command
 from django.db import IntegrityError
 from django.test import TestCase
@@ -43,6 +45,9 @@ class LoginTests(APITestCase):
     url = reverse("auth-login")
 
     def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+
         self.profile = create_user_with_password()
 
     def login(self, username="analima", password=PASSWORD):
@@ -127,9 +132,39 @@ class LoginTests(APITestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("username", response.json())
 
+    def test_rejects_ambiguous_username(self):
+        create_user_with_password(
+            email="otro@example.com",
+            username="ANALIMA",
+        )
+
+        response = self.login(username="analima")
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(
+            response.json()["detail"],
+            "Usuario o contraseña incorrectos.",
+        )
+        self.assertNotIn(COOKIE, response.cookies)
+
+    def test_unknown_username_performs_password_hashing(self):
+        with mock.patch.object(
+            get_user_model(),
+            "set_password",
+            autospec=True,
+        ) as set_password:
+            response = self.login(username="usuario_inexistente")
+
+        self.assertEqual(response.status_code, 401)
+        set_password.assert_called_once()
+        self.assertNotIn(COOKIE, response.cookies)
+
 
 class ProtectedEndpointTests(APITestCase):
     def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+
         create_user_with_password()
         response = self.client.post(
             reverse("auth-login"),
@@ -171,6 +206,9 @@ class ProtectedEndpointTests(APITestCase):
 
 class RefreshAndLogoutTests(APITestCase):
     def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+
         self.profile = create_user_with_password()
         self.client.post(
             reverse("auth-login"),
@@ -223,6 +261,9 @@ class RefreshAndLogoutTests(APITestCase):
 
 class CsrfTests(APITestCase):
     def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+
         create_user_with_password()
         self.client = APIClient(enforce_csrf_checks=True)
 
@@ -455,3 +496,75 @@ class SetUserPasswordCommandTests(TestCase):
 
         profile.refresh_from_db()
         self.assertIsNone(profile.account_id)
+
+
+class LoginThrottleTests(APITestCase):
+    url = reverse("auth-login")
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.profile = create_user_with_password()
+
+    def login(self, password=PASSWORD, ip="192.0.2.10"):
+        return self.client.post(
+            self.url,
+            {
+                "username": "analima",
+                "password": password,
+            },
+            format="json",
+            REMOTE_ADDR=ip,
+        )
+
+    def test_login_is_throttled_after_five_requests(self):
+        for _ in range(5):
+            response = self.login(password="incorrecta")
+            self.assertEqual(response.status_code, 401)
+
+        response = self.login()
+
+        self.assertEqual(response.status_code, 429)
+        self.assertIn("Retry-After", response.headers)
+        self.assertNotIn(COOKIE, response.cookies)
+
+    def test_different_ip_is_not_throttled(self):
+        for _ in range(5):
+            response = self.login(password="incorrecta")
+            self.assertEqual(response.status_code, 401)
+
+        response = self.login(ip="192.0.2.20")
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_successful_logins_also_count_toward_limit(self):
+        for _ in range(5):
+            response = self.login()
+            self.assertEqual(response.status_code, 200)
+
+        response = self.login()
+
+        self.assertEqual(response.status_code, 429)
+
+    def test_csrf_endpoint_is_not_throttled(self):
+        for _ in range(5):
+            self.login(password="incorrecta")
+
+        response = self.client.get(reverse("auth-csrf"))
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_login_is_allowed_after_throttle_window(self):
+        for _ in range(5):
+            self.login(password="incorrecta")
+
+        response = self.login()
+        self.assertEqual(response.status_code, 429)
+
+        with mock.patch(
+            "apps.users.throttles.LoginRateThrottle.timer",
+            return_value=time.time() + 61,
+        ):
+            response = self.login()
+
+        self.assertEqual(response.status_code, 200)
