@@ -125,6 +125,10 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
     ],
+    "DEFAULT_THROTTLE_RATES": {
+        "login": "5/min",
+    },
+    "NUM_PROXIES": 0,
 }
 
 # Autenticación JWT (S2-06 / S2-07).
@@ -148,6 +152,10 @@ AUTH_REFRESH_COOKIE_SECURE = os.getenv("DJANGO_AUTH_COOKIE_SECURE", "true").stri
     "yes",
     "on",
 }
+if not DEBUG and not AUTH_REFRESH_COOKIE_SECURE:
+    raise ImproperlyConfigured(
+        "DJANGO_AUTH_COOKIE_SECURE debe estar activado cuando DJANGO_DEBUG está desactivado."
+    )
 
 # Nombres que Angular (HttpClient) usa por defecto para la protección CSRF.
 CSRF_COOKIE_NAME = "XSRF-TOKEN"

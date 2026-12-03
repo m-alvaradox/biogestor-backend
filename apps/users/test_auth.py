@@ -1,12 +1,15 @@
 """Authentication tests (S2-07): valid and invalid login, refresh, logout and protection."""
 
+import time
 from datetime import timedelta
 from io import StringIO
 from unittest import mock
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.management import CommandError, call_command
+from django.db import IntegrityError
 from django.test import TestCase
 from django.urls import reverse
 from rest_framework.test import APIClient, APITestCase
@@ -18,19 +21,41 @@ PASSWORD = "Tilapia-segura-2026"
 COOKIE = settings.AUTH_REFRESH_COOKIE_NAME
 
 
-def create_user_with_password(email="ana@example.com", password=PASSWORD, **fields):
-    account = get_user_model().objects.create_user(username=email, password=password)
-    return User.objects.create(name="Ana Lima", email=email, account=account, **fields)
+def create_user_with_password(
+    email="ana@example.com",
+    password=PASSWORD,
+    username="analima",
+    **fields,
+):
+    account = get_user_model().objects.create_user(
+        username=username,
+        email=email,
+        password=password,
+    )
+
+    return User.objects.create(
+        name="Ana Lima",
+        email=email,
+        account=account,
+        **fields,
+    )
 
 
 class LoginTests(APITestCase):
     url = reverse("auth-login")
 
     def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+
         self.profile = create_user_with_password()
 
-    def login(self, email="ana@example.com", password=PASSWORD):
-        return self.client.post(self.url, {"email": email, "password": password}, format="json")
+    def login(self, username="analima", password=PASSWORD):
+        return self.client.post(
+            self.url,
+            {"username": username, "password": password},
+            format="json",
+        )
 
     def test_valid_credentials_return_access_token_and_refresh_cookie(self):
         response = self.login()
@@ -40,6 +65,7 @@ class LoginTests(APITestCase):
         self.assertEqual(set(body), {"access", "user"})
         self.assertEqual(body["user"]["email"], "ana@example.com")
         self.assertNotIn("refresh", body)
+
         cookie = response.cookies[COOKIE]
         self.assertTrue(cookie.value)
         self.assertTrue(cookie["httponly"])
@@ -51,21 +77,32 @@ class LoginTests(APITestCase):
 
         self.assertEqual(token.lifetime, timedelta(minutes=15))
 
-    def test_email_is_case_insensitive(self):
-        self.assertEqual(self.login(email="ANA@example.com").status_code, 200)
-
     def test_invalid_credentials_return_401_with_the_same_message(self):
         cases = {
             "wrong password": {"password": "otra-clave"},
-            "unknown email": {"email": "nadie@example.com"},
+            "unknown username": {"username": "usuario_inexistente"},
         }
+
         for case, data in cases.items():
             with self.subTest(case):
                 response = self.login(**data)
 
                 self.assertEqual(response.status_code, 401)
-                self.assertEqual(response.json()["detail"], "Correo o contraseña incorrectos.")
+                self.assertEqual(
+                    response.json()["detail"],
+                    "Usuario o contraseña incorrectos.",
+                )
                 self.assertNotIn(COOKIE, response.cookies)
+
+    def test_username_is_case_insensitive(self):
+        response = self.login(username="ANALIMA")
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_email_cannot_be_used_as_username(self):
+        response = self.login(username="ana@example.com")
+
+        self.assertEqual(response.status_code, 401)
 
     def test_inactive_user_cannot_log_in(self):
         self.profile.status = User.UserStatus.INACTIVE
@@ -73,24 +110,65 @@ class LoginTests(APITestCase):
 
         self.assertEqual(self.login().status_code, 401)
 
-    def test_user_without_account_cannot_log_in(self):
-        User.objects.create(name="Sin cuenta", email="sincuenta@example.com")
-
-        self.assertEqual(self.login(email="sincuenta@example.com").status_code, 401)
-
     def test_missing_fields_return_400(self):
         response = self.client.post(self.url, {}, format="json")
 
         self.assertEqual(response.status_code, 400)
-        self.assertEqual(set(response.json()), {"email", "password"})
+        self.assertEqual(
+            set(response.json()),
+            {"username", "password"},
+        )
+
+    def test_email_payload_is_not_accepted(self):
+        response = self.client.post(
+            self.url,
+            {
+                "email": "ana@example.com",
+                "password": PASSWORD,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("username", response.json())
+
+    def test_rejects_ambiguous_username(self):
+        create_user_with_password(
+            email="otro@example.com",
+            username="ANALIMA",
+        )
+
+        response = self.login(username="analima")
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(
+            response.json()["detail"],
+            "Usuario o contraseña incorrectos.",
+        )
+        self.assertNotIn(COOKIE, response.cookies)
+
+    def test_unknown_username_performs_password_hashing(self):
+        with mock.patch.object(
+            get_user_model(),
+            "set_password",
+            autospec=True,
+        ) as set_password:
+            response = self.login(username="usuario_inexistente")
+
+        self.assertEqual(response.status_code, 401)
+        set_password.assert_called_once()
+        self.assertNotIn(COOKIE, response.cookies)
 
 
 class ProtectedEndpointTests(APITestCase):
     def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+
         create_user_with_password()
         response = self.client.post(
             reverse("auth-login"),
-            {"email": "ana@example.com", "password": PASSWORD},
+            {"username": "analima", "password": PASSWORD},
             format="json",
         )
         self.access = response.json()["access"]
@@ -128,10 +206,13 @@ class ProtectedEndpointTests(APITestCase):
 
 class RefreshAndLogoutTests(APITestCase):
     def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+
         self.profile = create_user_with_password()
         self.client.post(
             reverse("auth-login"),
-            {"email": "ana@example.com", "password": PASSWORD},
+            {"username": "analima", "password": PASSWORD},
             format="json",
         )
 
@@ -180,6 +261,9 @@ class RefreshAndLogoutTests(APITestCase):
 
 class CsrfTests(APITestCase):
     def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+
         create_user_with_password()
         self.client = APIClient(enforce_csrf_checks=True)
 
@@ -187,7 +271,7 @@ class CsrfTests(APITestCase):
         csrf = self.client.get(reverse("auth-csrf")).json()["csrf_token"]
         return csrf, self.client.post(
             reverse("auth-login"),
-            {"email": "ana@example.com", "password": PASSWORD},
+            {"username": "analima", "password": PASSWORD},
             format="json",
             HTTP_X_XSRF_TOKEN=csrf,
         )
@@ -195,7 +279,7 @@ class CsrfTests(APITestCase):
     def test_login_requires_csrf_token(self):
         response = self.client.post(
             reverse("auth-login"),
-            {"email": "ana@example.com", "password": PASSWORD},
+            {"username": "analima", "password": PASSWORD},
             format="json",
         )
 
@@ -206,7 +290,7 @@ class CsrfTests(APITestCase):
 
         response = self.client.post(
             reverse("auth-login"),
-            {"email": "ana@example.com", "password": PASSWORD},
+            {"username": "analima", "password": PASSWORD},
             format="json",
             HTTP_X_XSRF_TOKEN="token-invalido",
         )
@@ -241,17 +325,35 @@ class CsrfTests(APITestCase):
 
 
 class SetUserPasswordCommandTests(TestCase):
-    def run_command(self, email, *passwords):
+    def run_command(self, email, *passwords, username=None):
+        options = {"stdout": StringIO()}
+        if username is not None:
+            options["username"] = username
         with mock.patch("getpass.getpass", side_effect=passwords):
-            call_command("set_user_password", email, stdout=StringIO())
+            call_command("set_user_password", email, **options)
 
     def test_creates_account_and_allows_login(self):
         profile = User.objects.create(name="Ana Lima", email="ana@example.com")
 
-        self.run_command("ana@example.com", PASSWORD, PASSWORD)
+        self.run_command("ana@example.com", PASSWORD, PASSWORD, username="analima")
 
         profile.refresh_from_db()
         self.assertTrue(profile.account.check_password(PASSWORD))
+        self.assertEqual(profile.account.username, "analima")
+
+    def test_requires_username_when_creating_account(self):
+        profile = User.objects.create(name="Ana Lima", email="ana@example.com")
+
+        with mock.patch("getpass.getpass") as get_password:
+            with self.assertRaisesMessage(
+                CommandError,
+                "Debes proporcionar --username para crear una cuenta.",
+            ):
+                self.run_command("ana@example.com", PASSWORD, PASSWORD)
+
+        get_password.assert_not_called()
+        profile.refresh_from_db()
+        self.assertIsNone(profile.account_id)
 
     def test_changes_existing_password(self):
         profile = create_user_with_password()
@@ -261,13 +363,208 @@ class SetUserPasswordCommandTests(TestCase):
         profile.account.refresh_from_db()
         self.assertTrue(profile.account.check_password("Nueva-clave-2026"))
 
+    def test_reports_integrity_error_when_saving_credentials(self):
+        profile = User.objects.create(name="Ana Lima", email="ana@example.com")
+
+        with mock.patch("getpass.getpass", side_effect=[PASSWORD, PASSWORD]):
+            with mock.patch.object(
+                User,
+                "save",
+                autospec=True,
+                side_effect=IntegrityError("duplicate account"),
+            ):
+                with self.assertRaisesMessage(
+                    CommandError,
+                    "No se pudieron guardar las credenciales. "
+                    "Verifica que el nombre de usuario esté disponible.",
+                ):
+                    call_command(
+                        "set_user_password",
+                        profile.email,
+                        username="analima",
+                        stdout=StringIO(),
+                    )
+
+        profile.refresh_from_db()
+        self.assertIsNone(profile.account_id)
+        self.assertFalse(get_user_model().objects.filter(username="analima").exists())
+
     def test_rejects_unknown_email_mismatch_and_weak_password(self):
         User.objects.create(name="Ana Lima", email="ana@example.com")
         cases = {
-            "unknown email": ("nadie@example.com", PASSWORD, PASSWORD),
-            "mismatch": ("ana@example.com", PASSWORD, "otra"),
-            "weak": ("ana@example.com", "123", "123"),
+            "unknown email": ("nadie@example.com", (PASSWORD, PASSWORD), None),
+            "mismatch": ("ana@example.com", (PASSWORD, "otra"), "analima"),
+            "weak": ("ana@example.com", ("123", "123"), "analima"),
         }
-        for case, args in cases.items():
+        for case, (email, passwords, username) in cases.items():
             with self.subTest(case), self.assertRaises(CommandError):
-                self.run_command(*args)
+                self.run_command(email, *passwords, username=username)
+
+    def test_creates_account_with_custom_username(self):
+        profile = User.objects.create(
+            name="Ana Lima",
+            email="ana@example.com",
+        )
+
+        with mock.patch(
+            "getpass.getpass",
+            side_effect=[PASSWORD, PASSWORD],
+        ):
+            call_command(
+                "set_user_password",
+                profile.email,
+                username="analima",
+                stdout=StringIO(),
+            )
+
+        profile.refresh_from_db()
+
+        self.assertEqual(profile.account.username, "analima")
+        self.assertTrue(profile.account.check_password(PASSWORD))
+
+    def test_rejects_duplicate_username(self):
+        create_user_with_password()
+
+        profile = User.objects.create(
+            name="Otro usuario",
+            email="otro@example.com",
+        )
+
+        with self.assertRaises(CommandError):
+            call_command(
+                "set_user_password",
+                profile.email,
+                username="ANALIMA",
+                stdout=StringIO(),
+            )
+
+        profile.refresh_from_db()
+        self.assertIsNone(profile.account_id)
+
+    def test_rejects_email_as_username(self):
+        profile = User.objects.create(
+            name="Ana Lima",
+            email="ana@example.com",
+        )
+
+        with mock.patch("getpass.getpass") as get_password:
+            with self.assertRaisesMessage(
+                CommandError,
+                "El nombre de usuario no puede contener '@'.",
+            ):
+                call_command(
+                    "set_user_password",
+                    profile.email,
+                    username="ana.lima@example.com",
+                    stdout=StringIO(),
+                )
+
+        get_password.assert_not_called()
+        profile.refresh_from_db()
+        self.assertIsNone(profile.account_id)
+
+    def test_username_may_contain_periods(self):
+        profile = User.objects.create(
+            name="Ana Lima",
+            email="ana@example.com",
+        )
+
+        with mock.patch("getpass.getpass", side_effect=[PASSWORD, PASSWORD]):
+            call_command(
+                "set_user_password",
+                profile.email,
+                username="ana.lima",
+                stdout=StringIO(),
+            )
+
+        profile.refresh_from_db()
+        self.assertEqual(profile.account.username, "ana.lima")
+
+    def test_rejects_invalid_username(self):
+        profile = User.objects.create(
+            name="Ana Lima",
+            email="ana@example.com",
+        )
+
+        with self.assertRaises(CommandError):
+            call_command(
+                "set_user_password",
+                profile.email,
+                username="usuario invalido",
+                stdout=StringIO(),
+            )
+
+        profile.refresh_from_db()
+        self.assertIsNone(profile.account_id)
+
+
+class LoginThrottleTests(APITestCase):
+    url = reverse("auth-login")
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.profile = create_user_with_password()
+
+    def login(self, password=PASSWORD, ip="192.0.2.10"):
+        return self.client.post(
+            self.url,
+            {
+                "username": "analima",
+                "password": password,
+            },
+            format="json",
+            REMOTE_ADDR=ip,
+        )
+
+    def test_login_is_throttled_after_five_requests(self):
+        for _ in range(5):
+            response = self.login(password="incorrecta")
+            self.assertEqual(response.status_code, 401)
+
+        response = self.login()
+
+        self.assertEqual(response.status_code, 429)
+        self.assertIn("Retry-After", response.headers)
+        self.assertNotIn(COOKIE, response.cookies)
+
+    def test_different_ip_is_not_throttled(self):
+        for _ in range(5):
+            response = self.login(password="incorrecta")
+            self.assertEqual(response.status_code, 401)
+
+        response = self.login(ip="192.0.2.20")
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_successful_logins_also_count_toward_limit(self):
+        for _ in range(5):
+            response = self.login()
+            self.assertEqual(response.status_code, 200)
+
+        response = self.login()
+
+        self.assertEqual(response.status_code, 429)
+
+    def test_csrf_endpoint_is_not_throttled(self):
+        for _ in range(5):
+            self.login(password="incorrecta")
+
+        response = self.client.get(reverse("auth-csrf"))
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_login_is_allowed_after_throttle_window(self):
+        for _ in range(5):
+            self.login(password="incorrecta")
+
+        response = self.login()
+        self.assertEqual(response.status_code, 429)
+
+        with mock.patch(
+            "apps.users.throttles.LoginRateThrottle.timer",
+            return_value=time.time() + 61,
+        ):
+            response = self.login()
+
+        self.assertEqual(response.status_code, 200)

@@ -1,6 +1,7 @@
 """Authentication endpoints: /api/v1/auth/csrf|login|refresh|logout|me/."""
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.contrib.auth.models import update_last_login
 from django.core.exceptions import ObjectDoesNotExist
 from django.middleware.csrf import get_token
@@ -24,8 +25,9 @@ from .authentication import (
 )
 from .models import User
 from .serializers import CurrentUserSerializer, LoginSerializer
+from .throttles import LoginRateThrottle
 
-INVALID_CREDENTIALS = "Correo o contraseña incorrectos."
+INVALID_CREDENTIALS = "Usuario o contraseña incorrectos."
 INVALID_SESSION = "La sesión no es válida o expiró. Inicia sesión de nuevo."
 
 
@@ -49,23 +51,37 @@ class CsrfView(PublicAuthView):
 
 
 class LoginView(PublicAuthView):
+    throttle_classes = [LoginRateThrottle]
+
     def post(self, request):
         enforce_csrf(request)
         serializer = LoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        email = serializer.validated_data["email"]
+
+        username = serializer.validated_data["username"]
         password = serializer.validated_data["password"]
 
-        profile = User.objects.select_related("account").filter(email__iexact=email).first()
+        try:
+            profile = User.objects.select_related("account").get(account__username__iexact=username)
+        except (User.DoesNotExist, User.MultipleObjectsReturned):
+            profile = None
+
         account = profile.account if profile else None
-        # Same message for unknown email, wrong password or inactive user,
-        # so the response does not reveal which accounts exist.
-        if (
-            account is None
-            or not account.check_password(password)
-            or not user_can_authenticate(account)
-        ):
-            raise AuthenticationFailed(INVALID_CREDENTIALS, code="invalid_credentials")
+
+        # Perform password hashing even when no account matches,
+        # reducing timing differences between invalid login attempts.
+        if account is None:
+            get_user_model()().set_password(password)
+            raise AuthenticationFailed(
+                INVALID_CREDENTIALS,
+                code="invalid_credentials",
+            )
+
+        if not account.check_password(password) or not user_can_authenticate(account):
+            raise AuthenticationFailed(
+                INVALID_CREDENTIALS,
+                code="invalid_credentials",
+            )
 
         refresh = RefreshToken.for_user(account)
         update_last_login(None, account)
