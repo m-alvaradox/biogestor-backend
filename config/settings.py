@@ -116,6 +116,16 @@ STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
+# Buckets habilitados para referencias de objetos de DatasetVersion.
+DATASET_VERSION_ALLOWED_S3_BUCKETS = frozenset(
+    bucket.strip()
+    for bucket in os.getenv("BIOGESTOR_DATASET_VERSION_S3_BUCKETS", "").split(",")
+    if bucket.strip()
+)
+BIOGESTOR_PROBLEM_TYPE_BASE_URL = os.getenv(
+    "BIOGESTOR_PROBLEM_TYPE_BASE_URL", "https://docs.biogestor.example/problems"
+).rstrip("/")
+
 # Las vistas DRF requieren autenticación de manera predeterminada.
 # Los endpoints públicos deberán declararse explícitamente.
 REST_FRAMEWORK = {

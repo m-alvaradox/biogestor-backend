@@ -1,15 +1,40 @@
+import re
+from uuid import UUID
+
 from django.conf import settings
-from rest_framework.exceptions import NotFound, ValidationError
+from django.db import IntegrityError, connection, transaction
+from django.db.models import ProtectedError
+from django.shortcuts import get_object_or_404
+from django.urls import reverse
+from rest_framework import status
+from rest_framework.exceptions import (
+    NotAuthenticated,
+    NotFound,
+    ParseError,
+    PermissionDenied,
+    ValidationError,
+)
 from rest_framework.filters import OrderingFilter, SearchFilter
 from rest_framework.generics import ListCreateAPIView, RetrieveUpdateDestroyAPIView
+from rest_framework.parsers import JSONParser
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.renderers import JSONRenderer
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
-from .models import Dataset
-from .pagination import DatasetPagination
+from apps.users.authentication import PlatformJWTAuthentication, get_profile
+from apps.users.models import User
+
+from .models import Dataset, DatasetVersion
+from .pagination import DatasetPagination, paginate_dataset_versions
+from .problems import DatasetVersionConflict, DatasetVersionProblemMixin
 from .serializers import (
     DatasetCreateSerializer,
     DatasetDetailSerializer,
     DatasetListSerializer,
     DatasetUpdateSerializer,
+    DatasetVersionCreateSerializer,
+    DatasetVersionSerializer,
 )
 
 
@@ -80,4 +105,101 @@ class DatasetDetailView(DatasetViewMixin, RetrieveUpdateDestroyAPIView):
         if not settings.DEBUG:
             raise NotFound("No encontrado.")
 
-        return super().destroy(request, *args, **kwargs)
+        try:
+            with transaction.atomic():
+                dataset = get_object_or_404(Dataset.objects.select_for_update(), pk=kwargs["pk"])
+                self.check_object_permissions(request, dataset)
+                self.perform_destroy(dataset)
+        except ProtectedError as error:
+            if not any(isinstance(item, DatasetVersion) for item in error.protected_objects):
+                raise
+            return Response(
+                {"detail": "El dataset tiene versiones registradas."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+_INT64_TEXT = re.compile(r"[0-9]{1,19}")
+
+
+def _parse_dataset_id(value):
+    if not _INT64_TEXT.fullmatch(value) or not 1 <= (identifier := int(value)) <= 2**63 - 1:
+        raise ParseError("dataset_id debe ser un entero positivo de 64 bits.")
+    return identifier
+
+
+def _parse_version_id(value):
+    try:
+        identifier = UUID(value)
+    except ValueError as error:
+        raise ParseError("dataset_version_id debe ser un UUID canónico.") from error
+    if str(identifier) != value:
+        raise ParseError("dataset_version_id debe ser un UUID canónico.")
+    return identifier
+
+
+def _is_version_number_conflict(error):
+    cause = error.__cause__
+    if connection.vendor == "sqlite":
+        table = DatasetVersion._meta.db_table
+        return str(cause) == f"UNIQUE constraint failed: {table}.dataset_id, {table}.version_number"
+    diagnostics = getattr(cause, "diag", None)
+    return getattr(diagnostics, "constraint_name", None) == "dataset_version_number_unique"
+
+
+class DatasetVersionAPIView(DatasetVersionProblemMixin, APIView):
+    authentication_classes = [PlatformJWTAuthentication]
+    permission_classes = [IsAuthenticated]
+    parser_classes = [JSONParser]
+    renderer_classes = [JSONRenderer]
+
+
+class DatasetVersionListView(DatasetVersionAPIView):
+    def get(self, request, dataset_id):
+        dataset = get_object_or_404(Dataset, pk=_parse_dataset_id(dataset_id))
+        page, next_cursor = paginate_dataset_versions(
+            dataset.versions.all(), request.query_params, dataset.pk
+        )
+        items = DatasetVersionSerializer(page, many=True).data
+        return Response({"items": items, "next_cursor": next_cursor})
+
+    def post(self, request, dataset_id):
+        profile = get_profile(request.user)
+        if not profile or not profile.is_active:
+            raise NotAuthenticated()
+        if profile.role != User.UserRole.ADMINISTRATOR:
+            raise PermissionDenied("El registro requiere un perfil de administrador activo.")
+
+        parent_id = _parse_dataset_id(dataset_id)
+        if request.stream is None:
+            raise ParseError("El cuerpo JSON es obligatorio.")
+        serializer = DatasetVersionCreateSerializer(data=request.data)
+        try:
+            with transaction.atomic():
+                dataset = get_object_or_404(Dataset.objects.select_for_update(), pk=parent_id)
+                serializer.is_valid(raise_exception=True)
+                version = DatasetVersion.objects.create(
+                    dataset=dataset, created_by=profile, **serializer.validated_data
+                )
+        except IntegrityError as error:
+            if not _is_version_number_conflict(error):
+                raise
+            raise DatasetVersionConflict() from error
+
+        location = reverse("dataset-version-detail", args=[dataset.pk, version.pk])
+        return Response(
+            DatasetVersionSerializer(version).data,
+            status=status.HTTP_201_CREATED,
+            headers={"Location": location},
+        )
+
+
+class DatasetVersionDetailView(DatasetVersionAPIView):
+    def get(self, request, dataset_id, dataset_version_id):
+        version = get_object_or_404(
+            DatasetVersion,
+            dataset_id=_parse_dataset_id(dataset_id),
+            pk=_parse_version_id(dataset_version_id),
+        )
+        return Response(DatasetVersionSerializer(version).data)

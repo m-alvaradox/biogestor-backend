@@ -1,0 +1,283 @@
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
+
+from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError, transaction
+from django.test import override_settings
+from rest_framework.test import APITestCase
+from rest_framework_simplejwt.tokens import AccessToken
+
+from apps.users.models import User
+
+from ..models import Dataset, DatasetVersion
+
+BUCKET = "biogestor-artefactos"
+CHECKSUM = "abcdef0123456789" * 4
+
+
+@override_settings(DEBUG=True, DATASET_VERSION_ALLOWED_S3_BUCKETS=(BUCKET,))
+class DatasetVersionTests(APITestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.dataset = Dataset.objects.create(name="Archivo principal", type=Dataset.DatasetType.CSV)
+        cls.other_dataset = Dataset.objects.create(
+            name="Archivo secundario", type=Dataset.DatasetType.CSV
+        )
+        reader_account = get_user_model().objects.create_user(username="version-reader")
+        admin_account = get_user_model().objects.create_user(username="version-admin")
+        cls.admin = User.objects.create(
+            name="Administrador",
+            email="version-admin@example.com",
+            account=admin_account,
+        )
+        cls.reader = User.objects.create(
+            name="Lector",
+            email="version-reader@example.com",
+            account=reader_account,
+            role="data_scientist",
+        )
+
+    def setUp(self):
+        super().setUp()
+        self.authenticate_as(self.admin)
+
+    def authenticate_as(self, profile):
+        access = AccessToken.for_user(profile.account)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
+
+    def versions_url(self, dataset_id, version_id=None):
+        collection = f"/api/v1/datasets/{dataset_id}/versions/"
+        return collection if version_id is None else f"{collection}{version_id}/"
+
+    def payload(self, dataset, number=3):
+        return {
+            "version_number": number,
+            "storage_uri": f"s3://{BUCKET}/datasets/{dataset.pk}/v{number}/manifest.json",
+            "checksum": CHECKSUM,
+        }
+
+    def register(self, dataset, number=3, **overrides):
+        payload = {**self.payload(dataset, number), **overrides}
+        return self.client.post(self.versions_url(dataset.pk), payload, format="json")
+
+    def assert_problem(self, response, expected_status, expected_code):
+        self.assertEqual(response.status_code, expected_status, response.content.decode())
+        self.assertEqual(response["Content-Type"], "application/problem+json")
+        problem = response.json()
+        self.assertEqual(problem["status"], expected_status)
+        self.assertEqual(problem["code"], expected_code)
+        self.assertEqual(str(UUID(problem["request_id"])), problem["request_id"])
+
+    @override_settings(DEBUG=False)
+    def test_registers_persists_and_reads_a_dataset_version(self):
+        response = self.register(self.dataset)
+
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        body = response.json()
+        version_id = UUID(body["id"])
+        self.assertEqual(str(version_id), body["id"])
+        self.assertEqual(version_id.version, 4)
+        version = DatasetVersion.objects.get(pk=version_id)
+        self.assertEqual(version.dataset_id, self.dataset.pk)
+        self.assertEqual(version.created_by_id, self.admin.pk)
+        self.assertEqual(version.version_number, 3)
+        self.assertEqual(version.storage_uri, self.payload(self.dataset)["storage_uri"])
+        self.assertEqual(version.checksum, CHECKSUM)
+        self.assertEqual(version.metadata, {})
+        created_at = version.created_at.astimezone(UTC).isoformat(timespec="milliseconds")
+        self.assertEqual(
+            body,
+            {
+                **self.payload(self.dataset),
+                "id": str(version_id),
+                "dataset_id": self.dataset.pk,
+                "metadata": {},
+                "created_by_id": self.admin.pk,
+                "created_at": created_at.replace("+00:00", "Z"),
+            },
+        )
+        location = response["Location"]
+        self.assertEqual(location, self.versions_url(self.dataset.pk, version_id))
+        detail = self.client.get(location)
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json(), body)
+        self.assertEqual(self.client.patch(location, {}, format="json").status_code, 405)
+        self.assertEqual(self.client.delete(location).status_code, 405)
+
+    def test_duplicate_number_conflicts_only_within_the_same_dataset(self):
+        metadata = {"file_count": 2, "dimensions": {"rows": 4}}
+        first = self.register(self.dataset, metadata=metadata)
+        self.assertEqual(first.status_code, 201, first.content.decode())
+
+        duplicate = self.register(self.dataset, metadata={"file_count": 9})
+        self.assert_problem(duplicate, 409, "CONFLICT")
+
+        other = self.register(self.other_dataset)
+        self.assertEqual(other.status_code, 201, other.content.decode())
+        self.assertEqual(DatasetVersion.objects.count(), 2)
+        self.assertEqual(DatasetVersion.objects.get(pk=first.json()["id"]).metadata, metadata)
+
+    def test_database_enforces_unique_and_positive_version_numbers(self):
+        DatasetVersion.objects.create(
+            dataset=self.dataset, created_by=self.admin, **self.payload(self.dataset)
+        )
+        for payload in [self.payload(self.dataset), self.payload(self.dataset, number=0)]:
+            with self.subTest(payload=payload):
+                with self.assertRaises(IntegrityError), transaction.atomic():
+                    DatasetVersion.objects.create(
+                        dataset=self.dataset, created_by=self.admin, **payload
+                    )
+
+        DatasetVersion.objects.create(
+            dataset=self.other_dataset,
+            created_by=self.admin,
+            **self.payload(self.other_dataset),
+        )
+        self.assertEqual(DatasetVersion.objects.count(), 2)
+
+    def test_model_validation_checks_storage_and_metadata_together(self):
+        version = DatasetVersion(
+            dataset=self.dataset, created_by=self.admin, **self.payload(self.dataset)
+        )
+        version.full_clean()
+        version.storage_uri = version.storage_uri.replace("/v3/", "/v2/")
+        version.metadata = ["manifest"]
+
+        with self.assertRaises(ValidationError) as caught:
+            version.full_clean()
+
+        self.assertEqual(set(caught.exception.message_dict), {"storage_uri", "metadata"})
+
+    def test_rejects_invalid_payloads_without_writing_versions(self):
+        uri = self.payload(self.dataset)["storage_uri"]
+        cases = {
+            "versión cero": {"version_number": 0},
+            "segmento de otra versión": {"storage_uri": uri.replace("/v3/", "/v2/")},
+            "bucket fuera de la lista": {"storage_uri": uri.replace(BUCKET, "otro-bucket")},
+            "bucket con puntos consecutivos": {"storage_uri": uri.replace(BUCKET, "bucket..x")},
+            "clave que termina en barra": {"storage_uri": f"{uri}/"},
+            "segmento relativo": {"storage_uri": uri.replace("/v3/", "/v3/../")},
+            "referencia con consulta": {"storage_uri": f"{uri}?token=ficticio"},
+            "checksum inválido": {"checksum": CHECKSUM.upper()},
+            "metadata que no es un objeto": {"metadata": ["archivo"]},
+            "metadata con carácter nulo": {"metadata": {"paths": ["archivo\0.json"]}},
+            "campo asignado por servidor": {"created_by_id": self.reader.pk},
+        }
+        for case, overrides in cases.items():
+            with self.subTest(case=case):
+                response = self.register(self.dataset, **overrides)
+                self.assert_problem(response, 422, "VALIDATION_ERROR")
+        self.assertFalse(DatasetVersion.objects.exists())
+
+    def test_returns_empty_page_and_rejects_missing_or_mismatched_resources(self):
+        empty = self.client.get(self.versions_url(self.other_dataset.pk))
+        self.assertEqual(empty.status_code, 200)
+        self.assertEqual(empty.json(), {"items": [], "next_cursor": None})
+
+        created = self.register(self.dataset)
+        self.assertEqual(created.status_code, 201, created.content.decode())
+        missing_id = max(self.dataset.pk, self.other_dataset.pk) + 1
+        paths = (
+            self.versions_url(self.other_dataset.pk, created.json()["id"]),
+            self.versions_url(self.dataset.pk, uuid4()),
+            self.versions_url(missing_id),
+        )
+        for path in paths:
+            with self.subTest(path=path):
+                self.assert_problem(self.client.get(path), 404, "NOT_FOUND")
+        create_without_parent = self.client.post(
+            self.versions_url(missing_id), self.payload(self.dataset), format="json"
+        )
+        self.assert_problem(create_without_parent, 404, "NOT_FOUND")
+
+    def test_rejects_malformed_path_and_query_parameters(self):
+        for path in (
+            self.versions_url("abc"),
+            self.versions_url(0),
+            self.versions_url(self.dataset.pk, "not-a-uuid"),
+            f"{self.versions_url(self.dataset.pk)}?limit=101",
+            f"{self.versions_url(self.dataset.pk)}?cursor=not-a-valid-cursor",
+        ):
+            with self.subTest(path=path):
+                self.assert_problem(self.client.get(path), 400, "INVALID_REQUEST")
+
+    def test_rejects_malformed_json_and_unsupported_media_type(self):
+        collection = self.versions_url(self.dataset.pk)
+        broken_json = self.client.post(collection, "{", content_type="application/json")
+        self.assert_problem(broken_json, 400, "INVALID_REQUEST")
+        unsupported = self.client.post(collection, "manifest", content_type="text/plain")
+        self.assert_problem(unsupported, 415, "UNSUPPORTED_MEDIA_TYPE")
+
+    def test_cursor_breaks_timestamp_ties_and_is_bound_to_the_parent(self):
+        versions = [
+            DatasetVersion.objects.create(
+                dataset=self.dataset, created_by=self.admin, **self.payload(self.dataset, number)
+            )
+            for number in (1, 2, 3)
+        ]
+        timestamp = datetime(2026, 12, 5, 14, 10, 0, 123456, tzinfo=UTC)
+        DatasetVersion.objects.filter(dataset=self.dataset).update(created_at=timestamp)
+        DatasetVersion.objects.filter(pk=versions[2].pk).update(
+            created_at=timestamp - timedelta(microseconds=1)
+        )
+        expected = sorted((str(version.pk) for version in versions[:2]), reverse=True)
+        expected.append(str(versions[2].pk))
+
+        collection = self.versions_url(self.dataset.pk)
+        first = self.client.get(collection, {"limit": 1})
+        self.assertEqual(first.status_code, 200, first.content.decode())
+        page = first.json()
+        initial_cursor = page["next_cursor"]
+        self.assertTrue(initial_cursor)
+        different_parent = self.client.get(
+            self.versions_url(self.other_dataset.pk), {"limit": 1, "cursor": initial_cursor}
+        )
+        self.assert_problem(different_parent, 400, "INVALID_REQUEST")
+
+        ids = [item["id"] for item in page["items"]]
+        for _ in expected[1:]:
+            self.assertTrue(page["next_cursor"])
+            response = self.client.get(collection, {"limit": 1, "cursor": page["next_cursor"]})
+            self.assertEqual(response.status_code, 200, response.content.decode())
+            page = response.json()
+            self.assertEqual(len(page["items"]), 1)
+            ids.append(page["items"][0]["id"])
+        self.assertEqual(ids, expected)
+        self.assertIsNone(page["next_cursor"])
+
+    def test_requires_jwt_and_limits_registration_to_administrators(self):
+        collection = self.versions_url(self.dataset.pk)
+        self.client.credentials()
+        unauthorized = self.client.get(collection)
+        self.assert_problem(unauthorized, 401, "UNAUTHENTICATED")
+        self.assertTrue(unauthorized["WWW-Authenticate"].startswith("Bearer"))
+
+        self.client.credentials(HTTP_AUTHORIZATION="Bearer invalid-token")
+        self.assert_problem(self.client.get(collection), 401, "UNAUTHENTICATED")
+
+        self.authenticate_as(self.reader)
+        self.assertEqual(self.client.get(collection).status_code, 200)
+        self.assert_problem(self.register(self.dataset), 403, "FORBIDDEN")
+        self.assertFalse(DatasetVersion.objects.exists())
+
+    def test_legacy_catalog_keeps_its_contract_and_protects_versioned_datasets(self):
+        created = self.register(self.dataset)
+        self.assertEqual(created.status_code, 201, created.content.decode())
+
+        listing = self.client.get("/api/v1/datasets/")
+        self.assertEqual(listing.status_code, 200)
+        self.assertEqual(set(listing.json()), {"count", "next", "previous", "results"})
+        self.assertEqual(listing.json()["count"], 2)
+
+        legacy_detail = f"/api/v1/datasets/{self.dataset.pk}/"
+        update = self.client.patch(legacy_detail, {"name": "Archivo revisado"}, format="json")
+        self.assertEqual(update.status_code, 200, update.content.decode())
+        self.assertEqual(self.client.get(created["Location"]).json(), created.json())
+
+        self.assertEqual(self.client.delete(legacy_detail).status_code, 409)
+        self.assertTrue(Dataset.objects.filter(pk=self.dataset.pk).exists())
+        self.assertTrue(DatasetVersion.objects.filter(pk=created.json()["id"]).exists())
+        self.assertEqual(
+            self.client.delete(f"/api/v1/datasets/{self.other_dataset.pk}/").status_code, 204
+        )
