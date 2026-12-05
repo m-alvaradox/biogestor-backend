@@ -117,7 +117,7 @@ No uses `docker compose down -v` como solución general: elimina el volumen de P
 
 ## Datos semilla para desarrollo
 
-El comando `seed_data` puebla la base local con datos ficticios para que Frontend y Backend prueben contra la misma información. Siembra usuarios y datasets; las versiones, los modelos de ML, los experimentos y las observaciones se siembran cuando existan sus modelos (mientras tanto se omiten con una advertencia).
+El comando `seed_data` puebla la base local con usuarios, datasets y versiones de dataset ficticios. Los modelos de ML, sus versiones, los experimentos y las observaciones se siembran cuando existan sus modelos.
 
 ```bash
 docker compose exec backend python manage.py migrate
@@ -454,12 +454,47 @@ La eliminación afecta únicamente al registro de PostgreSQL. No elimina los arc
 | `400 Bad Request`        | Datos inválidos, campos obligatorios ausentes en PUT, fecha de captura futura o referencia S3 duplicada. |
 | `404 Not Found`          | Dataset inexistente o modificación/eliminación deshabilitada cuando `DEBUG=False`.                    |
 | `405 Method Not Allowed` | Método HTTP no permitido para el endpoint.                                                               |
+| `409 Conflict`           | El dataset tiene versiones que lo referencian y no puede eliminarse.                                  |
 
 ### Consideraciones de seguridad
 
 Las operaciones PUT, PATCH y DELETE están habilitadas exclusivamente en el entorno de desarrollo (`DEBUG=True`) y requieren autenticación JWT.
 
 La autorización por permisos o roles específicos aún se debe implementar antes de exponer las operaciones de modificación a distintos perfiles de usuario.
+
+## Versiones de datasets
+
+`DatasetVersion` registra una instantánea de un dataset existente. Tiene un UUID propio y un `version_number` positivo, único dentro del dataset. PostgreSQL protege el vínculo con el dataset y el perfil que registró la versión. Las versiones se registran y consultan como recursos inmutables.
+
+En `.env`, configura `BIOGESTOR_DATASET_VERSION_S3_BUCKETS` con los buckets autorizados, separados por comas. Después aplica la migración y ejecuta las pruebas en una base PostgreSQL de desarrollo.
+
+```bash
+docker compose exec backend python manage.py migrate
+docker compose exec backend python manage.py test apps.datasets.tests.test_versions
+```
+
+| Método | Ruta | Respuesta |
+| --- | --- | --- |
+| `POST` | `/api/v1/datasets/{dataset_id}/versions/` | `201` con la versión creada y `Location` con su ruta. |
+| `GET` | `/api/v1/datasets/{dataset_id}/versions/` | `200` con `items` y `next_cursor`. |
+| `GET` | `/api/v1/datasets/{dataset_id}/versions/{dataset_version_id}/` | `200` con el detalle de la versión. |
+
+Las tres operaciones usan JWT Bearer. El registro requiere un perfil `administrator` activo y toma `created_by_id` del token. La lista ordena de más reciente a más antigua. Usa `limit` entre 1 y 100 (20 por defecto) y pasa `next_cursor` como `cursor` en la página siguiente del mismo dataset.
+
+El alta requiere `version_number`, `storage_uri` y `checksum`. `metadata` es un objeto JSON opcional con valor inicial `{}`. `storage_uri` identifica un objeto o manifiesto mediante `s3://<bucket>/<clave>`. La clave incluye un segmento `v<version_number>` antes del archivo. El publicador calcula `checksum` como SHA-256 de los bytes de ese objeto en hexadecimal minúsculo. El alta almacena y valida los metadatos sin descargar el objeto.
+
+Ejemplo con el dataset `42` y valores de almacenamiento ficticios.
+
+```json
+{
+  "version_number": 3,
+  "storage_uri": "s3://biogestor-seed/datasets/42/v3/manifest.json",
+  "checksum": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "metadata": {"file_count": 4}
+}
+```
+
+Un `409` identifica un número de versión duplicado para ese dataset, un `422` indica datos de alta inválidos y un `404` indica que el recurso no existe bajo el padre solicitado. Los errores de las operaciones nuevas usan `application/problem+json`.
 
 ## Usuarios
 
@@ -678,12 +713,14 @@ Las credenciales del workflow son exclusivas de CI y no se deben reutilizar en o
 | POSTGRES_PASSWORD         | Contraseña local de PostgreSQL.                                                                                                                        |
 | POSTGRES_HOST             | Host de PostgreSQL desde el proceso Django.                                                                                                             |
 | POSTGRES_PORT             | Puerto de PostgreSQL.                                                                                                                                   |
+| BIOGESTOR_DATASET_VERSION_S3_BUCKETS | Buckets autorizados para versiones, separados por comas. Se requiere al menos uno para registrar por API. |
+| BIOGESTOR_PROBLEM_TYPE_BASE_URL | Base HTTPS de la documentación de tipos de error, incluida la ruta `/problems`. |
 | DJANGO_AUTH_COOKIE_SECURE | Activa `Secure` en las cookies CSRF y refresh. El valor predeterminado es `True`. El ejemplo usa `False` para desarrollo local por HTTP con `DJANGO_DEBUG=True`. Con `DJANGO_DEBUG=False` debe ser `True` y se debe usar HTTPS. |
 
 En un entorno que no sea de desarrollo debe configurarse una clave segura, deshabilitar DJANGO_DEBUG, ajustar los hosts permitidos y activar `DJANGO_AUTH_COOKIE_SECURE=True`.
 
 ## Alcance actual
 
-Incluye el proyecto Django, la estructura modular base, variables de entorno de ejemplo, configuración de PostgreSQL, endpoints de estado de la aplicación y de la base de datos, los modelos de dominio `User` y `Dataset` con sus migraciones, los endpoints autenticados de catálogo, registro y detalle de datasets, la lista autenticada de usuarios activos, autenticación JWT con cookie HttpOnly de refresh, protección CSRF, el comando `seed_data` de datos semilla de desarrollo, pruebas automatizadas y documentación de ejecución.
+Incluye el proyecto Django, la estructura modular base, variables de entorno de ejemplo, configuración de PostgreSQL, endpoints de estado de la aplicación y de la base de datos, los modelos de dominio `User`, `Dataset` y `DatasetVersion` con sus migraciones, los endpoints autenticados de catálogo y versionamiento de datasets, la lista autenticada de usuarios activos, autenticación JWT con cookie HttpOnly de refresh, protección CSRF, el comando `seed_data` de datos semilla de desarrollo, pruebas automatizadas y documentación de ejecución.
 
-No incluye todavía el resto de modelos de dominio, autorización por roles, integración real con S3, contrato de ingesta de BioDynamics ni despliegue de producción.
+Quedan pendientes el resto de modelos de dominio, la autorización general por roles, la transferencia de archivos a S3, el contrato de ingesta de BioDynamics y el despliegue de producción.
