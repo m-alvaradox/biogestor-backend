@@ -1,3 +1,5 @@
+from datetime import UTC
+
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils import timezone
 from rest_framework import serializers
@@ -5,7 +7,8 @@ from rest_framework import serializers
 from apps.users.models import User
 from apps.users.serializers import UserSummarySerializer
 
-from .models import Dataset
+from .models import Dataset, DatasetVersion
+from .validators import validate_checksum, validate_metadata_object, validate_storage_uri
 
 
 class DatasetListSerializer(serializers.ModelSerializer):
@@ -115,3 +118,55 @@ class DatasetUpdateSerializer(DatasetCreateSerializer):
 
         instance.save()
         return instance
+
+
+class DatasetVersionCreateSerializer(serializers.Serializer):
+    version_number = serializers.IntegerField(min_value=1, max_value=2_147_483_647)
+    storage_uri = serializers.CharField(max_length=2048, trim_whitespace=False)
+    checksum = serializers.CharField(trim_whitespace=False, validators=[validate_checksum])
+    metadata = serializers.JSONField(default=dict, validators=[validate_metadata_object])
+
+    def to_internal_value(self, data):
+        if not isinstance(data, dict):
+            raise serializers.ValidationError({"non_field_errors": ["Se requiere un objeto JSON."]})
+
+        unknown_fields = sorted(data.keys() - self.fields.keys())
+        errors = {field: ["Campo no admitido."] for field in unknown_fields}
+        for field in ("storage_uri", "checksum"):
+            if field in data and not isinstance(data[field], str):
+                errors[field] = ["Se requiere una cadena de texto."]
+        if "version_number" in data and type(data["version_number"]) not in (int, float):
+            errors["version_number"] = ["Se requiere un entero JSON."]
+        if errors:
+            raise serializers.ValidationError(errors)
+        return super().to_internal_value(data)
+
+    def validate(self, attrs):
+        try:
+            validate_storage_uri(attrs["storage_uri"], attrs["version_number"])
+        except DjangoValidationError as error:
+            raise serializers.ValidationError({"storage_uri": error.messages}) from error
+        return attrs
+
+
+class DatasetVersionSerializer(serializers.ModelSerializer):
+    dataset_id = serializers.IntegerField(read_only=True)
+    created_by_id = serializers.IntegerField(read_only=True)
+    created_at = serializers.SerializerMethodField()
+
+    class Meta:
+        model = DatasetVersion
+        fields = [
+            "id",
+            "dataset_id",
+            "version_number",
+            "storage_uri",
+            "checksum",
+            "metadata",
+            "created_by_id",
+            "created_at",
+        ]
+
+    def get_created_at(self, version):
+        created_at = version.created_at.astimezone(UTC)
+        return created_at.isoformat(timespec="milliseconds").replace("+00:00", "Z")

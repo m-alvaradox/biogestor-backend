@@ -1,7 +1,13 @@
 """Dataset catalog."""
 
+from uuid import uuid4
+
+from django.core.exceptions import ValidationError
+from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models.functions import Now
+
+from .validators import validate_checksum, validate_metadata_object, validate_storage_uri
 
 
 class Dataset(models.Model):
@@ -77,3 +83,56 @@ class Dataset(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.get_type_display()})"
+
+
+class DatasetVersion(models.Model):
+    """Registered snapshot of a dataset, identified by an existing S3 object."""
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    dataset = models.ForeignKey(Dataset, on_delete=models.PROTECT, related_name="versions")
+    version_number = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    storage_uri = models.CharField(max_length=2048)
+    checksum = models.CharField(max_length=64, validators=[validate_checksum])
+    metadata = models.JSONField(default=dict, blank=True)
+    created_by = models.ForeignKey(
+        "users.User", on_delete=models.PROTECT, related_name="dataset_versions"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["dataset", "version_number"],
+                name="dataset_version_number_unique",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(version_number__gte=1),
+                name="dataset_version_number_positive",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(checksum__regex=r"\A[0-9a-f]{64}\Z"),
+                name="dataset_version_checksum_hex",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["dataset", "-created_at", "-id"], name="dataset_version_list_idx")
+        ]
+
+    def clean(self):
+        super().clean()
+        errors = {}
+        if self.storage_uri and isinstance(self.version_number, int) and self.version_number > 0:
+            try:
+                validate_storage_uri(self.storage_uri, self.version_number)
+            except ValidationError as error:
+                errors["storage_uri"] = error
+        try:
+            validate_metadata_object(self.metadata)
+        except ValidationError as error:
+            errors["metadata"] = error
+        if errors:
+            raise ValidationError(errors)
+
+    def __str__(self):
+        return f"{self.dataset_id} v{self.version_number}"

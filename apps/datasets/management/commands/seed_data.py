@@ -350,13 +350,14 @@ def seed_dataset_versions():
     created_count = 0
     for s3_uri, number, creator in DATASET_VERSIONS:
         dataset = Dataset.objects.get(s3_uri=s3_uri)
+        storage_uri = f"{s3_uri.rstrip('/')}/v{number}/manifest.json"
         _, created = dataset_version_model.objects.get_or_create(
             dataset=dataset,
             version_number=number,
             defaults={
-                "storage_uri": f"{s3_uri}v{number}/",
+                "storage_uri": storage_uri,
                 "metadata": dataset.type_metadata or {},
-                "checksum": fake_checksum(f"{s3_uri}v{number}"),
+                "checksum": fake_checksum(storage_uri),
                 "created_by": user(creator),
             },
         )
