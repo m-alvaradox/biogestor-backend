@@ -7,13 +7,7 @@ from django.db.models import ProtectedError
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
 from rest_framework import status
-from rest_framework.exceptions import (
-    NotAuthenticated,
-    NotFound,
-    ParseError,
-    PermissionDenied,
-    ValidationError,
-)
+from rest_framework.exceptions import NotFound, ParseError, ValidationError
 from rest_framework.filters import OrderingFilter, SearchFilter
 from rest_framework.generics import ListCreateAPIView, RetrieveUpdateDestroyAPIView
 from rest_framework.parsers import JSONParser
@@ -23,7 +17,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.users.authentication import PlatformJWTAuthentication, get_profile
-from apps.users.models import User
+from apps.users.permissions import HasRolePermission, Operation, Resource
 
 from .models import Dataset, DatasetVersion
 from .pagination import DatasetPagination, paginate_dataset_versions
@@ -40,6 +34,8 @@ from .serializers import (
 
 class DatasetViewMixin:
     queryset = Dataset.objects.select_related("owner")
+    permission_classes = [IsAuthenticated, HasRolePermission]
+    permission_resource = Resource.DATASETS
 
 
 class DatasetListView(DatasetViewMixin, ListCreateAPIView):
@@ -150,7 +146,11 @@ def _is_version_number_conflict(error):
 
 class DatasetVersionAPIView(DatasetVersionProblemMixin, APIView):
     authentication_classes = [PlatformJWTAuthentication]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, HasRolePermission]
+    permission_resource = Resource.DATASET_VERSIONS
+    permission_denied_messages = {
+        Operation.CREATE: "El registro requiere un perfil de administrador activo.",
+    }
     parser_classes = [JSONParser]
     renderer_classes = [JSONRenderer]
 
@@ -165,11 +165,8 @@ class DatasetVersionListView(DatasetVersionAPIView):
         return Response({"items": items, "next_cursor": next_cursor})
 
     def post(self, request, dataset_id):
+        # Active profile and role were already checked by HasRolePermission.
         profile = get_profile(request.user)
-        if not profile or not profile.is_active:
-            raise NotAuthenticated()
-        if profile.role != User.UserRole.ADMINISTRATOR:
-            raise PermissionDenied("El registro requiere un perfil de administrador activo.")
 
         parent_id = _parse_dataset_id(dataset_id)
         if request.stream is None:

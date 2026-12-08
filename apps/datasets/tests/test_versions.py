@@ -256,8 +256,9 @@ class DatasetVersionTests(APITestCase):
         self.client.credentials(HTTP_AUTHORIZATION="Bearer invalid-token")
         self.assert_problem(self.client.get(collection), 401, "UNAUTHENTICATED")
 
+        # data_scientist has no entry in the permission matrix: it can neither read nor register.
         self.authenticate_as(self.reader)
-        self.assertEqual(self.client.get(collection).status_code, 200)
+        self.assert_problem(self.client.get(collection), 403, "FORBIDDEN")
         self.assert_problem(self.register(self.dataset), 403, "FORBIDDEN")
         self.assertFalse(DatasetVersion.objects.exists())
 

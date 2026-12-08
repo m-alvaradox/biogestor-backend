@@ -30,7 +30,7 @@ Django 5.2 es una versión LTS. Las versiones de dependencias están fijadas en 
 │   ├── storage/        # Referencias y acceso a archivos
 │   └── users/          # Usuarios según el diagrama de clases (modelo User)
 ├── config/             # Configuración Django, URLs, ASGI y WSGI
-├── docs/               # Guías del equipo (datos semilla)
+├── docs/               # Guías del equipo (datos semilla, permisos por rol)
 ├── .dockerignore       # Archivos excluidos de la imagen de Docker
 ├── .env.example        # Variables de ejemplo; no contiene secretos reales
 ├── Dockerfile          # Imagen del backend para desarrollo local
@@ -194,7 +194,7 @@ Authorization: Bearer <access_token>
 
 ```
 
-El método GET lista los datasets registrados en PostgreSQL, paginados y ordenados del más reciente al más antiguo. Requiere un access token JWT válido enviado mediante `Authorization: Bearer <access_token>`.
+El método GET lista los datasets registrados en PostgreSQL, paginados y ordenados del más reciente al más antiguo. Requiere un access token JWT válido enviado mediante `Authorization: Bearer <access_token>` y un rol con permiso para la operación (ver [Permisos por rol](#permisos-por-rol)).
 
 | Parámetro    | Descripción                                                                                                          |
 | ------------- | --------------------------------------------------------------------------------------------------------------------- |
@@ -305,6 +305,8 @@ Devuelve el dataset registrado, incluyendo su identificador, fecha de creación,
 | Código HTTP        | Descripción                                                                                                 |
 | ------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `400 Bad Request` | Datos inválidos, campos obligatorios ausentes, fecha futura, usuario inexistente o referencia S3 duplicada. |
+| `401 Unauthorized` | Sin token, token inválido o vencido, o usuario inactivo.                                                  |
+| `403 Forbidden`   | El rol del usuario no tiene permiso para crear datasets.                                                  |
 | `404 Not Found`   | El registro está deshabilitado cuando `DEBUG=False`.                                                      |
 
 **Restricción de seguridad:** el endpoint de escritura solo está habilitado en el entorno de desarrollo (`DEBUG=True`) y requiere autenticación JWT.
@@ -452,6 +454,8 @@ La eliminación afecta únicamente al registro de PostgreSQL. No elimina los arc
 | `200 OK`                 | Consulta o actualización exitosa.                                                                        |
 | `204 No Content`         | Eliminación exitosa, sin contenido en la respuesta.                                                      |
 | `400 Bad Request`        | Datos inválidos, campos obligatorios ausentes en PUT, fecha de captura futura o referencia S3 duplicada. |
+| `401 Unauthorized`       | Sin token, token inválido o vencido, o usuario inactivo.                                                 |
+| `403 Forbidden`          | El rol del usuario no tiene permiso para esa operación.                                                  |
 | `404 Not Found`          | Dataset inexistente o modificación/eliminación deshabilitada cuando `DEBUG=False`.                    |
 | `405 Method Not Allowed` | Método HTTP no permitido para el endpoint.                                                               |
 | `409 Conflict`           | El dataset tiene versiones que lo referencian y no puede eliminarse.                                  |
@@ -460,7 +464,7 @@ La eliminación afecta únicamente al registro de PostgreSQL. No elimina los arc
 
 Las operaciones PUT, PATCH y DELETE están habilitadas exclusivamente en el entorno de desarrollo (`DEBUG=True`) y requieren autenticación JWT.
 
-La autorización por permisos o roles específicos aún se debe implementar antes de exponer las operaciones de modificación a distintos perfiles de usuario.
+Además, cada operación se autoriza según el rol del usuario (ver [Permisos por rol](#permisos-por-rol)). Un usuario autenticado cuyo rol no tiene permiso recibe HTTP 403.
 
 ## Versiones de datasets
 
@@ -479,7 +483,7 @@ docker compose exec backend python manage.py test apps.datasets.tests.test_versi
 | `GET` | `/api/v1/datasets/{dataset_id}/versions/` | `200` con `items` y `next_cursor`. |
 | `GET` | `/api/v1/datasets/{dataset_id}/versions/{dataset_version_id}/` | `200` con el detalle de la versión. |
 
-Las tres operaciones usan JWT Bearer. El registro requiere un perfil `administrator` activo y toma `created_by_id` del token. La lista ordena de más reciente a más antigua. Usa `limit` entre 1 y 100 (20 por defecto) y pasa `next_cursor` como `cursor` en la página siguiente del mismo dataset.
+Las tres operaciones usan JWT Bearer y se autorizan según la [matriz de permisos por rol](#permisos-por-rol) (recurso `dataset_versions`). El registro requiere un perfil `administrator` activo y toma `created_by_id` del token; con otro rol responde `403`. La lista ordena de más reciente a más antigua. Usa `limit` entre 1 y 100 (20 por defecto) y pasa `next_cursor` como `cursor` en la página siguiente del mismo dataset.
 
 El alta requiere `version_number`, `storage_uri` y `checksum`. `metadata` es un objeto JSON opcional con valor inicial `{}`. `storage_uri` identifica un objeto o manifiesto mediante `s3://<bucket>/<clave>`. La clave incluye un segmento `v<version_number>` antes del archivo. El publicador calcula `checksum` como SHA-256 de los bytes de ese objeto en hexadecimal minúsculo. El alta almacena y valida los metadatos sin descargar el objeto.
 
@@ -504,7 +508,7 @@ Authorization: Bearer <access_token>
 
 ```
 
-Lista los usuarios activos que pueden asignarse como investigador responsable de un dataset, ordenados por nombre y sin paginación. Requiere autenticación JWT. Los usuarios con `status = inactive` no aparecen y los métodos distintos de GET responden HTTP 405.
+Lista los usuarios activos que pueden asignarse como investigador responsable de un dataset, ordenados por nombre y sin paginación. Requiere autenticación JWT y un rol con permiso sobre `users`: sin token responde 401 y con un rol sin permiso, 403. Los usuarios con `status = inactive` no aparecen y los métodos distintos de GET responden HTTP 405.
 
 Respuesta (HTTP 200):
 
@@ -671,10 +675,61 @@ coverage run manage.py test
 coverage report --fail-under=70
 ```
 
+## Permisos por rol
+
+Todos los endpoints de datasets, versiones de dataset y usuarios exigen autenticación JWT y, además, que el rol del usuario permita la operación solicitada. La matriz está en `apps/users/permissions.py` (`PERMISSION_MATRIX`) y la aplica la clase `HasRolePermission`.
+
+Cada método HTTP se traduce a una operación: **Ver** (GET, HEAD, OPTIONS), **Crear** (POST), **Editar** (PUT, PATCH) y **Eliminar** (DELETE).
+
+| Rol | Recurso | Ver | Crear | Editar | Eliminar |
+| --- | --- | --- | --- | --- | --- |
+| `administrator` | `datasets` | Sí | Sí | Sí | Sí |
+| `administrator` | `dataset_versions` | Sí | Sí | Sí | Sí |
+| `administrator` | `users` | Sí | Sí | Sí | Sí |
+| Rol sin entrada en la matriz | Todos | No | No | No | No |
+
+Por decisión del PO, `administrator` es el único rol definido. Un rol sin entrada en la matriz no puede realizar ninguna operación (denegación por defecto). Si un endpoint no implementa una operación, responde 405 aunque el rol la tenga permitida.
+
+| Situación | Respuesta |
+| --- | --- |
+| Sin token, token mal formado o expirado | `401` con `WWW-Authenticate: Bearer` |
+| Cuenta sin usuario de plataforma o usuario inactivo | `401` |
+| Usuario activo cuyo rol no permite la operación | `403` |
+| Rol sin permiso que consulta un recurso inexistente | `403` (no revela si existe) |
+
+`GET /api/v1/auth/me/` queda fuera de la matriz: cualquier usuario autenticado y activo puede consultar su propio perfil.
+
+Para agregar un rol:
+
+1. Añádelo a `User.UserRole` y genera la migración.
+2. Dale una entrada en `PERMISSION_MATRIX` con las operaciones permitidas por recurso.
+3. Para un recurso nuevo, define su nombre en `Resource` y en la vista usa `permission_classes = [IsAuthenticated, HasRolePermission]` y `permission_resource`.
+
+Pruebas automáticas de permisos (acceso permitido y denegado por rol y operación):
+
+```bash
+docker compose exec backend python manage.py test apps.users.test_permissions -v 2
+```
+
+El resultado esperado termina en `OK`.
+
+### Matriz de pruebas de permisos
+
+El comando `matriz_permisos` hace peticiones reales a la API con cada tipo de usuario (sin token, token inválido o vencido, usuario inactivo, administrador, rol sin permisos y rol de solo lectura) y compara el código HTTP obtenido con el esperado:
+
+```bash
+docker compose exec backend python manage.py matriz_permisos
+```
+
+Muestra la tabla en la terminal (ID, rol, petición, esperado, obtenido y resultado) y la guarda en `docs/matriz_pruebas_permisos.md`. Con `--salida <carpeta>` se guarda en otra carpeta. Igual que las pruebas, trabaja sobre una base de datos temporal creada desde las migraciones y la elimina al terminar: no toca la base de desarrollo. Si algún caso no da el código esperado, el comando termina con error.
+
+La matriz de permisos completa está en [docs/permisos-por-rol.md](docs/permisos-por-rol.md).
+
 ## Pruebas y calidad
 
 ```bash
 docker compose exec backend python manage.py test
+docker compose exec backend python manage.py matriz_permisos
 docker compose exec backend coverage run manage.py test
 docker compose exec backend coverage report --fail-under=70
 docker compose exec backend ruff check .
@@ -721,6 +776,6 @@ En un entorno que no sea de desarrollo debe configurarse una clave segura, desha
 
 ## Alcance actual
 
-Incluye el proyecto Django, la estructura modular base, variables de entorno de ejemplo, configuración de PostgreSQL, endpoints de estado de la aplicación y de la base de datos, los modelos de dominio `User`, `Dataset` y `DatasetVersion` con sus migraciones, los endpoints autenticados de catálogo y versionamiento de datasets, la lista autenticada de usuarios activos, autenticación JWT con cookie HttpOnly de refresh, protección CSRF, el comando `seed_data` de datos semilla de desarrollo, pruebas automatizadas y documentación de ejecución.
+Incluye el proyecto Django, la estructura modular base, variables de entorno de ejemplo, configuración de PostgreSQL, endpoints de estado de la aplicación y de la base de datos, los modelos de dominio `User`, `Dataset` y `DatasetVersion` con sus migraciones, los endpoints autenticados de catálogo y versionamiento de datasets, la lista autenticada de usuarios activos, la autorización por rol mediante una matriz de permisos, autenticación JWT con cookie HttpOnly de refresh, protección CSRF, el comando `seed_data` de datos semilla de desarrollo, pruebas automatizadas y documentación de ejecución.
 
-Quedan pendientes el resto de modelos de dominio, la autorización general por roles, la transferencia de archivos a S3, el contrato de ingesta de BioDynamics y el despliegue de producción.
+Quedan pendientes el resto de modelos de dominio, los roles adicionales al administrador, la transferencia de archivos a S3, el contrato de ingesta de BioDynamics y el despliegue de producción.
