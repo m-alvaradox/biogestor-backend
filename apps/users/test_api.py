@@ -9,11 +9,15 @@ class UserListEndpointTests(AuthenticatedAPITestCase):
         super().setUp()
         self.url = reverse("user-list")
 
-    def test_returns_empty_list_when_there_are_no_users(self):
+    def other_users(self, response):
+        """Listed users except the authenticated tester created by the base class."""
+        return [item for item in response.json() if item["id"] != self.profile.id]
+
+    def test_returns_empty_list_when_there_are_no_other_users(self):
         response = self.client.get(self.url)
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), [])
+        self.assertEqual(self.other_users(response), [])
 
     def test_returns_user_fields(self):
         user = User.objects.create(
@@ -26,7 +30,7 @@ class UserListEndpointTests(AuthenticatedAPITestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
-            response.json(),
+            self.other_users(response),
             [
                 {
                     "id": user.id,
@@ -49,7 +53,7 @@ class UserListEndpointTests(AuthenticatedAPITestCase):
 
         response = self.client.get(self.url)
 
-        self.assertEqual([item["id"] for item in response.json()], [active.id])
+        self.assertEqual([item["id"] for item in self.other_users(response)], [active.id])
 
     def test_orders_by_name(self):
         for name, email in [
@@ -62,7 +66,7 @@ class UserListEndpointTests(AuthenticatedAPITestCase):
         response = self.client.get(self.url)
 
         self.assertEqual(
-            [item["name"] for item in response.json()],
+            [item["name"] for item in self.other_users(response)],
             ["Ana Lima", "Luis Vera", "Marta Ruiz"],
         )
 
@@ -74,5 +78,5 @@ class UserListEndpointTests(AuthenticatedAPITestCase):
                 response = getattr(self.client, method)(self.url, {"name": "Otro"})
 
                 self.assertEqual(response.status_code, 405)
-        self.assertEqual(list(User.objects.values_list("name", flat=True)), ["Ana Lima"])
-        self.assertTrue(User.objects.filter(pk=user.pk).exists())
+        self.assertEqual(User.objects.count(), 2)
+        self.assertEqual(User.objects.get(pk=user.pk).name, "Ana Lima")
