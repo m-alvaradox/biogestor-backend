@@ -1,0 +1,315 @@
+from datetime import UTC, timedelta
+from unittest import skipUnless
+from uuid import UUID, uuid4
+
+from django.contrib.auth import get_user_model
+from django.db import IntegrityError, connection, transaction
+from django.db.models import ProtectedError
+from django.test import TransactionTestCase, override_settings
+from django.urls import reverse
+from rest_framework.test import APITestCase
+from rest_framework_simplejwt.tokens import AccessToken
+
+from apps.datasets.models import Dataset, DatasetVersion
+from apps.users.models import User
+
+from .models import Model, ModelVersion, ModelVersionDatasetVersion
+
+CHECKSUM = "abcdef0123456789" * 4
+PAYLOAD = {"slug": "aqua-voice", "name": "AquaVoice", "type": "classification"}
+
+
+@override_settings(DEBUG=False)
+class ModelAPITests(APITestCase):
+    @classmethod
+    def setUpTestData(cls):
+        accounts = get_user_model().objects
+        cls.admin = User.objects.create(
+            name="Administradora",
+            email="model-admin@example.com",
+            account=accounts.create_user(username="model-admin"),
+        )
+        cls.reader = User.objects.create(
+            name="Lector",
+            email="model-reader@example.com",
+            account=accounts.create_user(username="model-reader"),
+            role="data_scientist",
+        )
+        cls.inactive = User.objects.create(
+            name="Perfil inactivo",
+            email="model-inactive@example.com",
+            account=accounts.create_user(username="model-inactive"),
+            status=User.UserStatus.INACTIVE,
+        )
+        cls.collection = reverse("model-list")
+
+    def setUp(self):
+        self.authenticate(self.admin)
+
+    def authenticate(self, profile):
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {AccessToken.for_user(profile.account)}"
+        )
+
+    def detail_url(self, pk):
+        return reverse("model-detail", args=[pk])
+
+    def assert_problem(self, response, status):
+        self.assertEqual(response.status_code, status, response.content.decode())
+        self.assertEqual(response["Content-Type"], "application/problem+json")
+        problem = response.json()
+        self.assertEqual(problem["status"], status)
+        self.assertEqual(str(UUID(problem["request_id"])), problem["request_id"])
+        return problem
+
+    def test_creates_persists_and_reads_a_model(self):
+        self.assertEqual(self.collection, "/api/v1/models/")
+        payload = {
+            **PAYLOAD,
+            "category": "computational",
+            "description": "Clasificador acústico",
+            "owner_id": self.reader.pk,
+        }
+
+        response = self.client.post(self.collection, payload, format="json")
+
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        body = response.json()
+        self.assertEqual(UUID(body["id"]).version, 4)
+        model = Model.objects.get(pk=body["id"])
+        self.assertEqual(model.slug, payload["slug"])
+        self.assertEqual(model.owner_id, self.reader.pk)
+        self.assertEqual(model.description, payload["description"])
+        self.assertEqual(set(body), set(payload) | {"id", "created_at"})
+        self.assertEqual({field: body[field] for field in payload}, payload)
+        self.assertEqual(response["Location"], f"/api/v1/models/{model.pk}/")
+        detail = self.client.get(response["Location"])
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json(), body)
+
+    def test_list_pages_by_creation_time_and_id_without_duplicates(self):
+        empty = self.client.get(self.collection)
+        self.assertEqual(empty.json(), {"items": [], "next_cursor": None})
+        models = [Model.objects.create(**{**PAYLOAD, "slug": f"model-{i}"}) for i in range(3)]
+        Model.objects.update(created_at=models[0].created_at)
+        ordered_ids = [str(model.pk) for model in sorted(models, key=lambda m: m.pk, reverse=True)]
+
+        first = self.client.get(self.collection, {"limit": 2})
+        self.assertEqual(first.status_code, 200)
+        data = first.json()
+        self.assertEqual([item["id"] for item in data["items"]], ordered_ids[:2])
+        second = self.client.get(self.collection, {"limit": 2, "cursor": data["next_cursor"]})
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual([item["id"] for item in second.json()["items"]], ordered_ids[2:])
+        self.assertIsNone(second.json()["next_cursor"])
+
+    def test_patch_updates_fields_and_preserves_unspecified_values(self):
+        model = Model.objects.create(
+            **PAYLOAD, owner=self.reader, category="computational", description="Original"
+        )
+
+        response = self.client.patch(
+            self.detail_url(model.pk),
+            {"name": "AquaVoice revisado", "owner_id": None},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        self.assertEqual(response.json()["description"], "Original")
+        self.assertEqual(response.json()["category"], "computational")
+        self.assertNotIn("owner_id", response.json())
+        model.refresh_from_db()
+        self.assertEqual(model.name, "AquaVoice revisado")
+        self.assertEqual(model.slug, PAYLOAD["slug"])
+        self.assertIsNone(model.owner_id)
+
+    def test_put_replaces_metadata_and_resets_unspecified_optional_fields(self):
+        model = Model.objects.create(
+            **PAYLOAD, owner=self.reader, category="computational", description="Original"
+        )
+        replacement = {**PAYLOAD, "name": "Recuento", "type": "detection"}
+        created_at = model.created_at.astimezone(UTC).isoformat(timespec="milliseconds")
+
+        response = self.client.put(self.detail_url(model.pk), replacement, format="json")
+
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        self.assertEqual(
+            response.json(),
+            {**replacement, "id": str(model.pk), "created_at": created_at.replace("+00:00", "Z")},
+        )
+        model.refresh_from_db()
+        self.assertEqual(model.type, "detection")
+        self.assertIsNone(model.owner_id)
+        self.assertIsNone(model.category)
+        self.assertIsNone(model.description)
+
+    def test_rejects_incomplete_put_and_slug_changes(self):
+        model = Model.objects.create(**PAYLOAD)
+        url = self.detail_url(model.pk)
+
+        self.assert_problem(self.client.put(url, {"name": "Recuento"}, format="json"), 422)
+        self.assert_problem(self.client.patch(url, {"slug": "otro"}, format="json"), 422)
+
+        model.refresh_from_db()
+        self.assertEqual(model.slug, PAYLOAD["slug"])
+        self.assertEqual(model.name, PAYLOAD["name"])
+
+    def test_deletes_model_without_versions(self):
+        model = Model.objects.create(**PAYLOAD)
+        url = self.detail_url(model.pk)
+
+        response = self.client.delete(url)
+
+        self.assertEqual(response.status_code, 204, response.content.decode())
+        self.assertEqual(response.content, b"")
+        self.assertFalse(Model.objects.filter(pk=model.pk).exists())
+        self.assert_problem(self.client.get(url), 404)
+
+    def test_protects_a_model_linked_to_a_dataset_version(self):
+        model = Model.objects.create(**PAYLOAD)
+        dataset = Dataset.objects.create(name="Muestras acústicas", type=Dataset.DatasetType.AUDIO)
+        snapshot = DatasetVersion.objects.create(
+            dataset=dataset,
+            version_number=1,
+            storage_uri="s3://biogestor-data/tilapia/v1/manifest.json",
+            checksum=CHECKSUM,
+            created_by=self.admin,
+        )
+        with transaction.atomic():
+            version = ModelVersion.objects.create(
+                model=model,
+                version_number=1,
+                artifact_uri="s3://biogestor-data/models/aqua-voice/v1/model.bin",
+                checksum=CHECKSUM,
+                created_by=self.admin,
+            )
+            usage = ModelVersionDatasetVersion.objects.create(
+                model_version=version, dataset_version=snapshot, usage_type="training"
+            )
+
+        self.assert_problem(self.client.delete(self.detail_url(model.pk)), 409)
+
+        self.assertEqual(list(version.dataset_versions.all()), [snapshot])
+        self.assertTrue(Model.objects.filter(pk=model.pk).exists())
+        self.assertTrue(ModelVersionDatasetVersion.objects.filter(pk=usage.pk).exists())
+        with self.assertRaises(ProtectedError):
+            snapshot.delete()
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            ModelVersionDatasetVersion.objects.create(
+                model_version=version, dataset_version=snapshot, usage_type="validation"
+            )
+
+    def test_rejects_invalid_payloads_without_creating_models(self):
+        cases = [
+            ("slug", "Aqua Voice"),
+            ("slug", "a" * 81),
+            ("name", "   "),
+            ("name", 24),
+            ("name", "a" * 161),
+            ("type", "unknown"),
+            ("category", "unknown"),
+            ("description", "a" * 2001),
+            ("owner_id", self.inactive.pk),
+            ("owner_id", 2**63 - 1),
+            ("id", str(uuid4())),
+            ("created_at", "2026-12-09T00:00:00Z"),
+            ("unknown_field", "value"),
+        ]
+        for field, value in cases:
+            with self.subTest(field=field, value=str(value)[:20]):
+                response = self.client.post(
+                    self.collection, {**PAYLOAD, field: value}, format="json"
+                )
+                problem = self.assert_problem(response, 422)
+                self.assertIn(f"/{field}", {error["field"] for error in problem["errors"]})
+        self.assert_problem(self.client.post(self.collection, [], format="json"), 422)
+        self.assertFalse(Model.objects.exists())
+
+    def test_repeated_slug_returns_conflict_without_changing_existing_model(self):
+        Model.objects.create(**PAYLOAD)
+        payload = {**PAYLOAD, "name": "Duplicado"}
+
+        response = self.client.post(self.collection, payload, format="json")
+
+        self.assert_problem(response, 409)
+        self.assertEqual(Model.objects.count(), 1)
+        self.assertEqual(Model.objects.get().name, PAYLOAD["name"])
+
+    def test_rejects_invalid_json_media_type_paths_and_pagination(self):
+        bad_json = self.client.post(self.collection, "{", content_type="application/json")
+        self.assert_problem(bad_json, 400)
+        unsupported = self.client.post(self.collection, "modelo", content_type="text/plain")
+        self.assert_problem(unsupported, 415)
+        self.assert_problem(self.client.get(self.detail_url("not-a-uuid")), 400)
+        self.assert_problem(self.client.get(self.detail_url(uuid4())), 404)
+        for query in ("?limit=0", "?limit=101", "?limit=1&limit=1", "?cursor=falso"):
+            with self.subTest(query=query):
+                self.assert_problem(self.client.get(f"{self.collection}{query}"), 400)
+
+    def test_requires_active_admin_for_reads_and_writes(self):
+        model = Model.objects.create(**PAYLOAD)
+        url = self.detail_url(model.pk)
+
+        self.client.credentials()
+        self.assert_problem(self.client.get(self.collection), 401)
+        invalid_token = "invalid.jwt.token"
+        expired = AccessToken.for_user(self.admin.account)
+        expired.set_exp(lifetime=-timedelta(seconds=1))
+        for token in (invalid_token, expired, AccessToken.for_user(self.inactive.account)):
+            with self.subTest(account_token=type(token).__name__):
+                self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+                response = self.client.get(url)
+                self.assert_problem(response, 401)
+                self.assertIn("Bearer", response["WWW-Authenticate"])
+
+        self.authenticate(self.reader)
+        for request in (
+            (self.client.get, self.collection),
+            (self.client.get, url),
+            (self.client.post, self.collection, PAYLOAD),
+            (self.client.put, url, PAYLOAD),
+            (self.client.patch, url, {"name": "Cambio"}),
+            (self.client.delete, url),
+        ):
+            method, path, *body = request
+            with self.subTest(method=method.__name__, path=path):
+                response = method(path, *body, format="json") if body else method(path)
+                self.assert_problem(response, 403)
+        model.refresh_from_db()
+        self.assertEqual(model.name, PAYLOAD["name"])
+
+
+@skipUnless(connection.vendor == "postgresql", "Requires deferred PostgreSQL constraints.")
+class ModelVersionTrainingTests(TransactionTestCase):
+    def test_cannot_commit_model_version_with_only_validation_data(self):
+        author = User.objects.create(name="Investigadora", email="model-author@example.com")
+        model = Model.objects.create(**PAYLOAD)
+        dataset = Dataset.objects.create(name="Muestras acústicas", type=Dataset.DatasetType.AUDIO)
+        snapshot = DatasetVersion.objects.create(
+            dataset=dataset,
+            version_number=1,
+            storage_uri="s3://biogestor-data/tilapia/v1/manifest.json",
+            checksum=CHECKSUM,
+            created_by=author,
+        )
+        version = ModelVersion(
+            model=model,
+            version_number=1,
+            artifact_uri="s3://biogestor-data/models/aqua-voice/v1/model.bin",
+            checksum=CHECKSUM,
+            created_by=author,
+        )
+        usage = ModelVersionDatasetVersion(
+            model_version=version, dataset_version=snapshot, usage_type="validation"
+        )
+
+        with self.assertRaises(IntegrityError) as caught, transaction.atomic():
+            version.save()
+            usage.save()
+
+        self.assertEqual(
+            caught.exception.__cause__.diag.constraint_name, "ml_model_version_requires_training"
+        )
+        self.assertIsNotNone(usage.pk, "The validation link must insert before commit is rejected.")
+        self.assertFalse(ModelVersion.objects.filter(pk=version.pk).exists())
+        self.assertFalse(ModelVersionDatasetVersion.objects.filter(pk=usage.pk).exists())

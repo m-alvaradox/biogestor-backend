@@ -178,15 +178,15 @@ DATASET_VERSIONS = [
 ]
 
 ML_MODELS = [
-    {"name": "AquaVoice", "type": "classification", "owner_email": ANA},
-    {"name": "ShrimpCounter", "type": "detection", "owner_email": CARLA},
-    {"name": "PondSegmenter", "type": "segmentation", "owner_email": LUIS},
+    {"slug": "aquavoice", "name": "AquaVoice", "type": "classification", "owner_email": ANA},
+    {"slug": "shrimpcounter", "name": "ShrimpCounter", "type": "detection", "owner_email": CARLA},
+    {"slug": "pondsegmenter", "name": "PondSegmenter", "type": "segmentation", "owner_email": LUIS},
 ]
 
-# (nombre del modelo, versión, estado, métricas, parámetros, creador)
+# (slug del modelo, versión, estado, métricas, parámetros, creador)
 MODEL_VERSIONS = [
     (
-        "AquaVoice",
+        "aquavoice",
         1,
         "experimental",
         {"accuracy": 0.86, "precision": 0.84, "recall": 0.83, "f1_score": 0.835},
@@ -194,7 +194,7 @@ MODEL_VERSIONS = [
         ANA,
     ),
     (
-        "AquaVoice",
+        "aquavoice",
         2,
         "evaluation",
         {"accuracy": 0.90, "precision": 0.89, "recall": 0.88, "f1_score": 0.885},
@@ -202,7 +202,7 @@ MODEL_VERSIONS = [
         ANA,
     ),
     (
-        "AquaVoice",
+        "aquavoice",
         3,
         "approved",
         {"accuracy": 0.93, "precision": 0.92, "recall": 0.91, "f1_score": 0.915},
@@ -210,7 +210,7 @@ MODEL_VERSIONS = [
         CARLA,
     ),
     (
-        "ShrimpCounter",
+        "shrimpcounter",
         1,
         "approved",
         {"map50": 0.88, "precision": 0.87, "recall": 0.85},
@@ -218,7 +218,7 @@ MODEL_VERSIONS = [
         CARLA,
     ),
     (
-        "PondSegmenter",
+        "pondsegmenter",
         1,
         "experimental",
         {"iou": 0.71, "dice": 0.80},
@@ -227,20 +227,20 @@ MODEL_VERSIONS = [
     ),
 ]
 
-# (modelo, versión, s3_uri del dataset, versión del dataset, uso)
+# (slug del modelo, versión, s3_uri del dataset, versión del dataset, uso)
 MODEL_VERSION_DATASETS = [
-    ("AquaVoice", 1, TILAPIA_AUDIO, 1, "training"),
-    ("AquaVoice", 2, TILAPIA_AUDIO, 2, "training"),
-    ("AquaVoice", 3, TILAPIA_AUDIO, 2, "training"),
-    ("AquaVoice", 3, SHRIMP_AUDIO, 1, "validation"),
-    ("ShrimpCounter", 1, SHRIMP_IMAGES, 1, "training"),
-    ("PondSegmenter", 1, SHRIMP_VIDEO, 1, "training"),
+    ("aquavoice", 1, TILAPIA_AUDIO, 1, "training"),
+    ("aquavoice", 2, TILAPIA_AUDIO, 2, "training"),
+    ("aquavoice", 3, TILAPIA_AUDIO, 2, "training"),
+    ("aquavoice", 3, SHRIMP_AUDIO, 1, "validation"),
+    ("shrimpcounter", 1, SHRIMP_IMAGES, 1, "training"),
+    ("pondsegmenter", 1, SHRIMP_VIDEO, 1, "training"),
 ]
 
 # Clave natural: (versión de dataset, versión de modelo, started_at)
 EXPERIMENTS = [
     {
-        "model": "AquaVoice",
+        "model_slug": "aquavoice",
         "model_version": 3,
         "dataset": SHRIMP_AUDIO,
         "dataset_version": 1,
@@ -251,7 +251,7 @@ EXPERIMENTS = [
         "finished_at": utc(2025, 3, 10, 14, 42),
     },
     {
-        "model": "AquaVoice",
+        "model_slug": "aquavoice",
         "model_version": 2,
         "dataset": TILAPIA_AUDIO,
         "dataset_version": 2,
@@ -262,7 +262,7 @@ EXPERIMENTS = [
         "finished_at": utc(2025, 3, 12, 10, 5),
     },
     {
-        "model": "ShrimpCounter",
+        "model_slug": "shrimpcounter",
         "model_version": 1,
         "dataset": SHRIMP_IMAGES,
         "dataset_version": 1,
@@ -273,7 +273,7 @@ EXPERIMENTS = [
         "finished_at": None,
     },
     {
-        "model": "PondSegmenter",
+        "model_slug": "pondsegmenter",
         "model_version": 1,
         "dataset": SHRIMP_VIDEO,
         "dataset_version": 1,
@@ -372,9 +372,9 @@ def seed_ml_models():
     created_count = 0
     for data in ML_MODELS:
         data = dict(data)
-        name = data.pop("name")
+        slug = data.pop("slug")
         data["owner"] = user(data.pop("owner_email"))
-        _, created = ml_model.objects.update_or_create(name=name, defaults=data)
+        _, created = ml_model.objects.update_or_create(slug=slug, defaults=data)
         created_count += created
     return created_count, len(ML_MODELS)
 
@@ -385,15 +385,17 @@ def seed_model_versions():
     if ml_model is None or model_version_model is None:
         return None
     created_count = 0
-    for name, number, status, metrics, parameters, creator in MODEL_VERSIONS:
+    for slug, number, status, metrics, parameters, creator in MODEL_VERSIONS:
+        artifact_uri = f"s3://biogestor-seed/modelos/{slug}/v{number}/model.bin"
         _, created = model_version_model.objects.get_or_create(
-            model=ml_model.objects.get(name=name),
+            model=ml_model.objects.get(slug=slug),
             version_number=number,
             defaults={
                 "status": status,
                 "metrics": metrics,
                 "parameters": parameters,
-                "artifact_uri": f"s3://biogestor-seed/modelos/{name.lower()}/v{number}/model.bin",
+                "artifact_uri": artifact_uri,
+                "checksum": fake_checksum(artifact_uri),
                 "created_by": user(creator),
             },
         )
@@ -401,11 +403,11 @@ def seed_model_versions():
     return created_count, len(MODEL_VERSIONS)
 
 
-def _find_versions(model_name, model_number, s3_uri, dataset_number):
+def _find_versions(model_slug, model_number, s3_uri, dataset_number):
     dataset_version_model = get_model_or_none("dataset_version")
     model_version_model = get_model_or_none("model_version")
     model_version = model_version_model.objects.get(
-        model__name=model_name, version_number=model_number
+        model__slug=model_slug, version_number=model_number
     )
     dataset_version = dataset_version_model.objects.get(
         dataset__s3_uri=s3_uri, version_number=dataset_number
@@ -422,9 +424,9 @@ def seed_model_version_datasets():
     if link_model is None or not _versions_available():
         return None
     created_count = 0
-    for model_name, model_number, s3_uri, dataset_number, usage in MODEL_VERSION_DATASETS:
+    for model_slug, model_number, s3_uri, dataset_number, usage in MODEL_VERSION_DATASETS:
         model_version, dataset_version = _find_versions(
-            model_name, model_number, s3_uri, dataset_number
+            model_slug, model_number, s3_uri, dataset_number
         )
         _, created = link_model.objects.get_or_create(
             model_version=model_version,
@@ -442,7 +444,7 @@ def seed_experiments():
     created_count = 0
     for data in EXPERIMENTS:
         model_version, dataset_version = _find_versions(
-            data["model"], data["model_version"], data["dataset"], data["dataset_version"]
+            data["model_slug"], data["model_version"], data["dataset"], data["dataset_version"]
         )
         _, created = experiment_model.objects.get_or_create(
             dataset_version=dataset_version,
