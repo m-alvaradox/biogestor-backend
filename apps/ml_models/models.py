@@ -1,1 +1,181 @@
 """Catálogo y versionado de modelos de ML."""
+
+from uuid import uuid4
+
+from django.core.validators import MinValueValidator, RegexValidator
+from django.db import models
+
+from apps.datasets.validators import validate_checksum
+
+SLUG_PATTERN = r"\A[a-z0-9]+(-[a-z0-9]+)*\Z"
+SHORT_TEXT_PATTERN = r"(?s)\A\S(.*\S)?\Z"
+VERSION_LABEL_PATTERN = r"\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z"
+
+
+class ModelType(models.TextChoices):
+    CLASSIFICATION = "classification", "Classification"
+    REGRESSION = "regression", "Regression"
+    DETECTION = "detection", "Detection"
+    SEGMENTATION = "segmentation", "Segmentation"
+    TRACKING = "tracking", "Tracking"
+
+
+class ModelCategory(models.TextChoices):
+    STATISTICAL = "statistical", "Statistical"
+    COMPUTATIONAL = "computational", "Computational"
+
+
+class ModelVersionStatus(models.TextChoices):
+    EXPERIMENTAL = "experimental", "Experimental"
+    EVALUATION = "evaluation", "Evaluation"
+    APPROVED = "approved", "Approved"
+    OBSOLETE = "obsolete", "Obsolete"
+
+
+class DatasetUsageType(models.TextChoices):
+    TRAINING = "training", "Training"
+    VALIDATION = "validation", "Validation"
+    TEST = "test", "Test"
+
+
+class Model(models.Model):
+    """Logical catalog entry identified by a stable slug."""
+
+    Type = ModelType
+    Category = ModelCategory
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    slug = models.CharField(max_length=80, validators=[RegexValidator(SLUG_PATTERN)])
+    name = models.CharField(max_length=160, validators=[RegexValidator(SHORT_TEXT_PATTERN)])
+    type = models.CharField(max_length=20, choices=Type.choices)
+    description = models.CharField(max_length=2000, null=True, blank=True)
+    owner = models.ForeignKey(
+        "users.User",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="ml_models",
+        limit_choices_to={"status": "active"},
+    )
+    category = models.CharField(max_length=20, choices=Category.choices, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["slug"], name="ml_model_slug_unique"),
+            models.CheckConstraint(
+                condition=models.Q(slug__regex=SLUG_PATTERN), name="ml_model_slug_format"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(name__regex=SHORT_TEXT_PATTERN), name="ml_model_name_format"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(type__in=ModelType.values), name="ml_model_type_valid"
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(description=""), name="ml_model_description_nonempty"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(category__isnull=True)
+                | models.Q(category__in=ModelCategory.values),
+                name="ml_model_category_valid",
+            ),
+        ]
+        indexes = [models.Index(fields=["-created_at", "-id"], name="ml_model_list_idx")]
+
+    def __str__(self):
+        return self.name
+
+
+class ModelVersion(models.Model):
+    """Versioned model artifact and its recorded build and evaluation metadata."""
+
+    Status = ModelVersionStatus
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    model = models.ForeignKey(Model, on_delete=models.PROTECT, related_name="versions")
+    version_number = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    version_label = models.CharField(
+        max_length=64, blank=True, null=True, validators=[RegexValidator(VERSION_LABEL_PATTERN)]
+    )
+    algorithm = models.CharField(
+        max_length=160, blank=True, null=True, validators=[RegexValidator(SHORT_TEXT_PATTERN)]
+    )
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.EXPERIMENTAL)
+    metrics = models.JSONField(default=dict, blank=True)
+    parameters = models.JSONField(default=dict, blank=True)
+    artifact_uri = models.CharField(max_length=2048)
+    checksum = models.CharField(max_length=64, validators=[validate_checksum])
+    created_by = models.ForeignKey(
+        "users.User", on_delete=models.PROTECT, related_name="model_versions"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    dataset_versions = models.ManyToManyField(
+        "datasets.DatasetVersion",
+        through="ModelVersionDatasetVersion",
+        related_name="model_versions",
+    )
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["model", "version_number"], name="ml_model_version_number_unique"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(version_number__gte=1), name="ml_model_version_number_positive"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(version_label__isnull=True)
+                | models.Q(version_label__regex=VERSION_LABEL_PATTERN),
+                name="ml_model_version_label_format",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(algorithm__isnull=True)
+                | models.Q(algorithm__regex=SHORT_TEXT_PATTERN),
+                name="ml_model_version_algorithm_format",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(status__in=ModelVersionStatus.values),
+                name="ml_model_version_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(checksum__regex=r"\A[0-9a-f]{64}\Z"),
+                name="ml_model_version_checksum_hex",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["model", "-created_at", "-id"], name="ml_version_list_idx"),
+            models.Index(
+                fields=["model", "status", "-created_at", "-id"], name="ml_version_status_list_idx"
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.model_id} v{self.version_number}"
+
+
+class ModelVersionDatasetVersion(models.Model):
+    """The recorded use of one dataset snapshot by a model version."""
+
+    UsageType = DatasetUsageType
+
+    model_version = models.ForeignKey(
+        ModelVersion, on_delete=models.PROTECT, related_name="dataset_usages"
+    )
+    dataset_version = models.ForeignKey(
+        "datasets.DatasetVersion", on_delete=models.PROTECT, related_name="model_usages"
+    )
+    usage_type = models.CharField(max_length=20, choices=UsageType.choices)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["model_version", "dataset_version"], name="ml_model_version_dataset_unique"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(usage_type__in=DatasetUsageType.values),
+                name="ml_model_version_dataset_usage_valid",
+            ),
+        ]

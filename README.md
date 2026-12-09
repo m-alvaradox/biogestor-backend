@@ -117,7 +117,7 @@ No uses `docker compose down -v` como solución general: elimina el volumen de P
 
 ## Datos semilla para desarrollo
 
-El comando `seed_data` puebla la base local con usuarios, datasets y versiones de dataset ficticios. Los modelos de ML, sus versiones, los experimentos y las observaciones se siembran cuando existan sus modelos.
+El comando `seed_data` puebla la base local con usuarios, datasets, modelos de ML, sus versiones y los vínculos entre ellas. Los experimentos y las observaciones se siembran cuando existan sus modelos.
 
 ```bash
 docker compose exec backend python manage.py migrate
@@ -496,6 +496,33 @@ Ejemplo con el dataset `42` y valores de almacenamiento ficticios.
 
 Un `409` identifica un número de versión duplicado para ese dataset, un `422` indica datos de alta inválidos y un `404` indica que el recurso no existe bajo el padre solicitado. Los errores de las operaciones nuevas usan `application/problem+json`.
 
+## Catálogo de modelos de ML
+
+Todas las operaciones requieren un JWT Bearer y un perfil administrador activo.
+
+| Método | Ruta | Respuesta exitosa |
+| --- | --- | --- |
+| `GET` | `/api/v1/models/` | `200` con `items` y `next_cursor`. |
+| `POST` | `/api/v1/models/` | `201` con el modelo y la cabecera `Location`. |
+| `GET` | `/api/v1/models/{model_id}/` | `200` con el modelo. |
+| `PUT` | `/api/v1/models/{model_id}/` | `200` con los metadatos reemplazados. |
+| `PATCH` | `/api/v1/models/{model_id}/` | `200` con los campos enviados actualizados. |
+| `DELETE` | `/api/v1/models/{model_id}/` | `204` si el modelo no tiene versiones. |
+
+La lista ordena por fecha de creación e identificador descendentes. Admite `limit` entre 1 y 100 (20 por defecto). Para avanzar, envía `next_cursor` como `cursor` en la siguiente petición.
+
+Para crear el modelo, envía `slug`, `name` y `type`. El slug admite minúsculas ASCII, números y guiones entre bloques. El tipo puede ser `classification`, `regression`, `detection`, `segmentation` o `tracking`. Los campos `description`, `category` (`statistical` o `computational`) y `owner_id` (id de un perfil activo) son opcionales y admiten `null`. Los valores ausentes se omiten de la respuesta.
+
+```json
+{"slug": "clasificador-demo", "name": "Clasificador demo", "type": "classification"}
+```
+
+`PUT` requiere los mismos campos que `POST` y limpia los opcionales omitidos. `PATCH` conserva los campos omitidos. El UUID, el slug y la fecha de creación permanecen fijos.
+
+La API devuelve `401` si falla la autenticación, `403` si el perfil carece de permiso, `404` si el UUID no existe y `422` por validación de campos. Un slug duplicado o el intento de borrar un modelo con versiones devuelve `409`. Los errores usan `application/problem+json`.
+
+La procedencia se guarda mediante `ModelVersionDatasetVersion`. Cada vínculo une una versión del modelo con la versión exacta del dataset y registra su uso (`training`, `validation` o `test`). Al registrar una versión, PostgreSQL exige al menos un vínculo de entrenamiento en la misma transacción.
+
 ## Usuarios
 
 ```http
@@ -721,6 +748,6 @@ En un entorno que no sea de desarrollo debe configurarse una clave segura, desha
 
 ## Alcance actual
 
-Incluye el proyecto Django, la estructura modular base, variables de entorno de ejemplo, configuración de PostgreSQL, endpoints de estado de la aplicación y de la base de datos, los modelos de dominio `User`, `Dataset` y `DatasetVersion` con sus migraciones, los endpoints autenticados de catálogo y versionamiento de datasets, la lista autenticada de usuarios activos, autenticación JWT con cookie HttpOnly de refresh, protección CSRF, el comando `seed_data` de datos semilla de desarrollo, pruebas automatizadas y documentación de ejecución.
+Incluye el proyecto Django, la estructura modular base, variables de entorno de ejemplo, configuración de PostgreSQL, endpoints de estado de la aplicación y de la base de datos, los modelos de dominio `User`, `Dataset` y `DatasetVersion` con sus migraciones, los endpoints autenticados de catálogo y versionamiento de datasets, el CRUD del catálogo de modelos de ML, la lista autenticada de usuarios activos, autenticación JWT con cookie HttpOnly de refresh, protección CSRF, el comando `seed_data` de datos semilla de desarrollo, pruebas automatizadas y documentación de ejecución.
 
 Quedan pendientes el resto de modelos de dominio, la autorización general por roles, la transferencia de archivos a S3, el contrato de ingesta de BioDynamics y el despliegue de producción.
