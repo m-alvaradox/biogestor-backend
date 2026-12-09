@@ -24,6 +24,8 @@ source = [
     "apps.users.serializers",
     "apps.users.views",
     "apps.users.authentication",
+    "apps.users.permissions",
+    "apps.users.management.commands.matriz_permisos",
     "apps.users.auth_views",
     "apps.users.management.commands.set_user_password",
 ]
