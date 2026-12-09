@@ -721,9 +721,9 @@ El comando `matriz_permisos` hace peticiones reales a la API con cada tipo de us
 docker compose exec backend python manage.py matriz_permisos
 ```
 
-Muestra la tabla en la terminal (ID, rol, petición, esperado, obtenido y resultado) y la guarda en `docs/matriz_pruebas_permisos.md`. Con `--salida <carpeta>` se guarda en otra carpeta. Igual que las pruebas, trabaja sobre una base de datos temporal creada desde las migraciones y la elimina al terminar: no toca la base de desarrollo. Si algún caso no da el código esperado, el comando termina con error.
+Muestra la tabla en la terminal (ID, rol, petición, esperado, obtenido y resultado) y la guarda en `docs/matriz_pruebas_permisos.md`. Con `--salida <carpeta>` se guarda en otra carpeta. Cada ejecución crea una base PostgreSQL con un nombre único, aplica las migraciones y elimina esa base al terminar. Si el nombre ya existe, el comando aborta. La cuenta de PostgreSQL necesita permiso para crear bases. Si algún caso no da el código esperado, el comando termina con error.
 
-La matriz de permisos completa está en [docs/permisos-por-rol.md](docs/permisos-por-rol.md).
+Consulta los resultados en [la matriz de pruebas de permisos](docs/matriz_pruebas_permisos.md).
 
 ## Pruebas y calidad
 

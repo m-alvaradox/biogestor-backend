@@ -1,11 +1,8 @@
-"""Role-based permission tests: allowed and denied access per role and operation.
-
-Case ids (A-, N-, T-, R-, O-, S-) match the permission test matrix in
-docs/permisos-por-rol.md.
-"""
+"""Role-based permission tests: allowed and denied access per role and operation."""
 
 from datetime import timedelta
 from unittest import mock
+from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured
@@ -305,6 +302,7 @@ class DatasetVersionPermissionTests(PermissionAPITestCase):
     def setUp(self):
         super().setUp()
         self.versions_url = reverse("dataset-version-list", args=[self.dataset.pk])
+        self.detail_url = reverse("dataset-version-detail", args=[self.dataset.pk, uuid4()])
         self.payload = {
             "version_number": 1,
             "storage_uri": f"s3://{ALLOWED_BUCKET}/cantos/v1/audio.wav",
@@ -337,6 +335,11 @@ class DatasetVersionPermissionTests(PermissionAPITestCase):
             self.assertEqual(response.status_code, 401)
             self.assertIn("Bearer", response["WWW-Authenticate"])
 
+        with self.subTest(case="V-08"):
+            response = self.client.get(self.detail_url)
+            self.assertEqual(response.status_code, 401)
+            self.assertIn("Bearer", response["WWW-Authenticate"])
+
         self.assertFalse(DatasetVersion.objects.exists())
 
     def test_role_without_permissions_returns_403(self):
@@ -348,5 +351,8 @@ class DatasetVersionPermissionTests(PermissionAPITestCase):
             response = self.post_version()
             self.assertEqual(response.status_code, 403)
             self.assertEqual(response.json()["detail"], VERSION_FORBIDDEN)
+
+        with self.subTest(case="V-09"):
+            self.assertEqual(self.client.get(self.detail_url).status_code, 403)
 
         self.assertFalse(DatasetVersion.objects.exists())

@@ -3,9 +3,14 @@
 import tempfile
 from io import StringIO
 from pathlib import Path
+from unittest import mock
+from uuid import uuid4
 
 from django.core.management import call_command
-from django.test import TestCase
+from django.core.management.base import CommandError
+from django.db import connection
+from django.test import TestCase, TransactionTestCase
+from psycopg import sql
 
 from apps.datasets.models import Dataset
 
@@ -31,3 +36,52 @@ class MatrizPermisosCommandTests(TestCase):
 
         self.assertFalse(Dataset.objects.exists())
         self.assertFalse(User.objects.exists())
+
+
+class MatrizPermisosPostgreSQLTests(TransactionTestCase):
+    def test_creates_and_drops_only_its_own_database(self):
+        nombre_original = connection.settings_dict["NAME"]
+        original = Dataset.objects.create(name="Dataset existente", type="audio")
+        identificador = uuid4()
+        nombre_temporal = f"biogestor_matriz_{identificador.hex}"
+        salida = StringIO()
+
+        with (
+            tempfile.TemporaryDirectory() as carpeta,
+            mock.patch(
+                "apps.users.management.commands.matriz_permisos.uuid4", return_value=identificador
+            ),
+        ):
+            call_command("matriz_permisos", salida=carpeta, stdout=salida)
+
+        self.assertIn("40 de 40 casos pasaron.", salida.getvalue())
+        self.assertEqual(connection.settings_dict["NAME"], nombre_original)
+        self.assertTrue(Dataset.objects.filter(pk=original.pk).exists())
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1 FROM pg_database WHERE datname = %s", [nombre_temporal])
+            self.assertIsNone(cursor.fetchone())
+
+    def test_aborts_without_dropping_a_database_on_name_collision(self):
+        identificador = uuid4()
+        nombre_existente = f"biogestor_matriz_{identificador.hex}"
+        nombre_sql = sql.Identifier(nombre_existente)
+
+        with connection.creation._nodb_cursor() as cursor:
+            cursor.execute(sql.SQL("CREATE DATABASE {}").format(nombre_sql))
+            try:
+                cursor.execute("SELECT oid FROM pg_database WHERE datname = %s", [nombre_existente])
+                base_existente = cursor.fetchone()
+
+                with (
+                    mock.patch(
+                        "apps.users.management.commands.matriz_permisos.uuid4",
+                        return_value=identificador,
+                    ),
+                    self.assertRaisesMessage(CommandError, "No se pudo crear la base temporal"),
+                ):
+                    call_command("matriz_permisos", stdout=StringIO())
+
+                cursor.execute("SELECT oid FROM pg_database WHERE datname = %s", [nombre_existente])
+                self.assertEqual(cursor.fetchone(), base_existente)
+            finally:
+                cursor.execute(sql.SQL("DROP DATABASE IF EXISTS {}").format(nombre_sql))

@@ -11,14 +11,16 @@ import logging
 from datetime import timedelta
 from pathlib import Path
 from unittest import mock
+from uuid import uuid4
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
+from django.db import DatabaseError, connection, transaction
 from django.test import override_settings
-from django.test.runner import DiscoverRunner
 from django.utils import timezone
+from psycopg import sql
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken
 
@@ -55,13 +57,7 @@ class Command(BaseCommand):
         if options["base_actual"]:
             resultados = self.ejecutar_sin_dejar_datos()
         else:
-            runner = DiscoverRunner(verbosity=0, interactive=False)
-            self.stdout.write("Creando base de datos temporal...")
-            configuracion = runner.setup_databases()
-            try:
-                resultados = self.ejecutar_sin_dejar_datos()
-            finally:
-                runner.teardown_databases(configuracion)
+            resultados = self.ejecutar_en_base_temporal()
 
         self.mostrar(resultados)
         ruta = self.guardar(resultados, Path(options["salida"]))
@@ -72,6 +68,32 @@ class Command(BaseCommand):
         if pasaron != len(resultados):
             raise CommandError(resumen)
         self.stdout.write(self.style.SUCCESS(resumen))
+
+    def ejecutar_en_base_temporal(self):
+        nombre_original = connection.settings_dict["NAME"]
+        nombre_temporal = f"biogestor_matriz_{uuid4().hex}"
+        identificador = sql.Identifier(nombre_temporal)
+
+        self.stdout.write("Creando base de datos temporal...")
+        with connection.creation._nodb_cursor() as cursor:
+            try:
+                cursor.execute(sql.SQL("CREATE DATABASE {}").format(identificador))
+            except DatabaseError as error:
+                raise CommandError(
+                    f"No se pudo crear la base temporal {nombre_temporal}."
+                ) from error
+
+            try:
+                connection.close()
+                connection.settings_dict["NAME"] = nombre_temporal
+                call_command("migrate", interactive=False, verbosity=0)
+                return self.ejecutar_sin_dejar_datos()
+            finally:
+                try:
+                    connection.close()
+                finally:
+                    connection.settings_dict["NAME"] = nombre_original
+                    cursor.execute(sql.SQL("DROP DATABASE {}").format(identificador))
 
     def ejecutar_sin_dejar_datos(self):
         solo_lectura = {ROL_SOLO_LECTURA: {Resource.DATASETS: frozenset({Operation.VIEW})}}
