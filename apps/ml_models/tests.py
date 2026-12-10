@@ -173,24 +173,90 @@ class ModelAPITests(APITestCase):
 
         cases = (
             (
-                "artifact_uri",
+                "/artifact_uri",
                 {"artifact_uri": "s3://biogestor-seed/models/aqua-voice/v2/model.bin"},
             ),
             (
-                "dataset_usages",
+                "/dataset_usages",
                 {
                     "dataset_usages": [
                         {"dataset_version_id": str(uuid4()), "usage_type": "training"}
                     ]
                 },
             ),
+            (
+                "/dataset_usages/0/usage_type",
+                {
+                    "dataset_usages": [
+                        {"dataset_version_id": str(snapshot.pk), "usage_type": "invalid"}
+                    ]
+                },
+            ),
+            (
+                "/status",
+                {"status": "approved"},
+            ),
         )
         for field, changes in cases:
             with self.subTest(field=field):
                 response = self.client.post(url, {**payload, **changes}, format="json")
                 problem = self.assert_problem(response, 422)
-                self.assertIn(f"/{field}", {error["field"] for error in problem["errors"]})
+                error = next(error for error in problem["errors"] if error["field"] == field)
+                self.assertNotEqual(error["message"], "0")
                 self.assertFalse(model.versions.exists())
+
+    @override_settings(DATASET_VERSION_ALLOWED_S3_BUCKETS={"biogestor-seed"})
+    def test_rejects_duplicate_and_untrained_dataset_usages(self):
+        model = Model.objects.create(**PAYLOAD)
+        dataset = Dataset.objects.create(name="Entrenamiento", type=Dataset.DatasetType.AUDIO)
+        snapshot = DatasetVersion.objects.create(
+            dataset=dataset,
+            version_number=1,
+            storage_uri="s3://biogestor-seed/audio/v1/manifest.json",
+            checksum=CHECKSUM,
+            created_by=self.admin,
+        )
+        url = reverse("model-version-list", args=[model.pk])
+        payload = {
+            "version_number": 1,
+            "artifact_uri": "s3://biogestor-seed/models/aqua-voice/v1/model.bin",
+            "checksum": CHECKSUM,
+            "dataset_usages": [{"dataset_version_id": str(snapshot.pk), "usage_type": "training"}],
+        }
+
+        duplicate = {
+            **payload,
+            "dataset_usages": [
+                {"dataset_version_id": str(snapshot.pk), "usage_type": "training"},
+                {"dataset_version_id": str(snapshot.pk), "usage_type": "validation"},
+            ],
+        }
+        no_training = {
+            **payload,
+            "dataset_usages": [
+                {"dataset_version_id": str(snapshot.pk), "usage_type": "validation"}
+            ],
+        }
+
+        for invalid in (duplicate, no_training):
+            with self.subTest(dataset_usages=invalid["dataset_usages"]):
+                problem = self.assert_problem(
+                    self.client.post(url, invalid, format="json"), 422
+                )
+                self.assertIn("/dataset_usages", {error["field"] for error in problem["errors"]})
+                self.assertFalse(model.versions.exists())
+
+    def test_rejects_missing_body_and_unknown_model_before_validation(self):
+        url = reverse("model-version-list", args=[uuid4()])
+
+        self.assert_problem(self.client.post(url, content_type="application/json"), 404)
+        self.assert_problem(
+            self.client.post(url, {"version_number": 1}, format="json"),
+            404,
+        )
+
+        existing_url = reverse("model-version-list", args=[Model.objects.create(**PAYLOAD).pk])
+        self.assert_problem(self.client.post(existing_url, content_type="application/json"), 400)
 
     def test_creates_persists_and_reads_a_model(self):
         self.assertEqual(self.collection, "/api/v1/models/")

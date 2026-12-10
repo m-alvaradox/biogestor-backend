@@ -152,6 +152,16 @@ class ModelVersionWriteSerializer(serializers.Serializer):
     checksum = JsonTextField(max_length=64, trim_whitespace=False, validators=[validate_checksum])
     dataset_usages = DatasetUsageWriteSerializer(many=True, allow_empty=False)
 
+    def to_internal_value(self, data):
+        if not isinstance(data, dict):
+            raise serializers.ValidationError({"non_field_errors": ["Se requiere un objeto JSON."]})
+        unknown = data.keys() - self.fields.keys()
+        if unknown:
+            raise serializers.ValidationError(
+                {field: ["Campo no admitido al registrar una versión."] for field in sorted(unknown)}
+            )
+        return super().to_internal_value(data)
+
     def validate_dataset_usages(self, usages):
         ids = {usage["dataset_version_id"] for usage in usages}
         if len(ids) != len(usages):

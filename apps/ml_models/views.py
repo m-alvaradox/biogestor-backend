@@ -155,23 +155,20 @@ class ModelVersionListView(ModelAPIView):
         )
 
     def post(self, request, model_id):
-        if request.stream is None:
-            raise ParseError("El cuerpo JSON es obligatorio.")
-
-        serializer = ModelVersionWriteSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        values = dict(serializer.validated_data)
-        usages = values.pop("dataset_usages")
-        snapshot_ids = {usage["dataset_version_id"] for usage in usages}
-
         try:
             with transaction.atomic():
                 model = get_object_or_404(
                     self.get_queryset().select_for_update(), pk=_parse_uuid(model_id)
                 )
+                if request.stream is None:
+                    raise ParseError("El cuerpo JSON es obligatorio.")
+                serializer = ModelVersionWriteSerializer(data=request.data)
+                serializer.is_valid(raise_exception=True)
+                values = dict(serializer.validated_data)
+                usages = values.pop("dataset_usages")
+                snapshot_ids = {usage["dataset_version_id"] for usage in usages}
                 existing_ids = set(
-                    DatasetVersion.objects.select_for_update()
-                    .filter(pk__in=snapshot_ids)
+                    DatasetVersion.objects.filter(pk__in=snapshot_ids)
                     .order_by("pk")
                     .values_list("pk", flat=True)
                 )

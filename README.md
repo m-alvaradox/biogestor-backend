@@ -539,7 +539,7 @@ Todas las rutas requieren JWT Bearer y un perfil administrador activo.
 
 La lista ordena por fecha de creación e identificador descendentes. Admite `limit` entre 1 y 100 (20 por defecto) y `cursor` para continuar en el mismo modelo.
 
-El alta requiere `version_number`, `artifact_uri`, `checksum` y `dataset_usages`. La URI debe identificar un objeto S3 en un bucket configurado en `BIOGESTOR_DATASET_VERSION_S3_BUCKETS` e incluir el segmento `v<N>` antes del archivo, donde `N` es el número de versión. La API registra la referencia y el checksum SHA-256 suministrado sin descargar el objeto.
+El alta requiere `version_number`, `artifact_uri`, `checksum` y `dataset_usages`. La URI debe identificar un objeto S3 en un bucket configurado en `BIOGESTOR_DATASET_VERSION_S3_BUCKETS`, la misma configuración usada por las versiones de datasets, e incluir el segmento `v<N>` antes del archivo, donde `N` es el número de versión. La API registra la referencia y el checksum SHA-256 suministrado sin descargar el objeto.
 
 ```json
 {
@@ -552,7 +552,7 @@ El alta requiere `version_number`, `artifact_uri`, `checksum` y `dataset_usages`
 }
 ```
 
-Sustituye el UUID del ejemplo por el de una versión de dataset registrada. Cada versión de dataset puede aparecer una vez en la petición y al menos un vínculo debe tener el uso `training`. La versión y sus vínculos se guardan en la misma transacción.
+Sustituye el UUID del ejemplo por el de una versión de dataset registrada. Cada versión de dataset puede aparecer una vez en la petición y al menos un vínculo debe tener el uso `training`. La versión y sus vínculos se guardan en la misma transacción. Los campos de metadatos de una versión (`version_label`, `algorithm`, `status`, `metrics` y `parameters`) pertenecen a otra etapa del flujo y no se aceptan al registrar el artefacto.
 
 La API devuelve `409` si el número ya existe para ese modelo, `422` si la referencia o los vínculos son inválidos y `404` si la versión solicitada no pertenece al modelo indicado.
 
