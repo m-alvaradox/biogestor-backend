@@ -22,6 +22,29 @@ _PROBLEMS = {
 }
 
 
+def _flatten_errors(value, pointer=""):
+    if isinstance(value, dict):
+        for field, messages in value.items():
+            if field == "non_field_errors":
+                child_pointer = pointer
+            else:
+                escaped_field = str(field).replace("~", "~0").replace("/", "~1")
+                child_pointer = f"{pointer}/{escaped_field}"
+            yield from _flatten_errors(messages, child_pointer)
+        return
+
+    if isinstance(value, list):
+        if all(not isinstance(messages, (dict, list)) for messages in value):
+            for messages in value:
+                yield {"field": pointer, "message": str(messages)}
+            return
+        for index, messages in enumerate(value):
+            yield from _flatten_errors(messages, f"{pointer}/{index}")
+        return
+
+    yield {"field": pointer, "message": str(value)}
+
+
 def _problem(status_code, detail, request_id, *, headers=None, errors=None, title=None):
     code, suffix, default_title = _PROBLEMS[status_code]
     data = {
@@ -61,12 +84,7 @@ class ProblemDetailsMixin:
         errors = None
         if status_code == 422:
             detail = "Uno o más campos incumplen las reglas de registro."
-            errors = []
-            for field, messages in response.data.items():
-                pointer = "/" + field.replace("~", "~0").replace("/", "~1")
-                if field == "non_field_errors":
-                    pointer = ""
-                errors.extend({"field": pointer, "message": str(message)} for message in messages)
+            errors = list(_flatten_errors(response.data))
         elif status_code == 401:
             detail = "La solicitud requiere un JWT de plataforma válido y un perfil activo."
         elif status_code == 404:

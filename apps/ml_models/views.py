@@ -5,7 +5,7 @@ from django.db import IntegrityError, connection, transaction
 from django.db.models import ProtectedError
 from django.urls import reverse
 from rest_framework import status
-from rest_framework.exceptions import APIException, NotAuthenticated, ParseError
+from rest_framework.exceptions import APIException, NotAuthenticated, ParseError, ValidationError
 from rest_framework.generics import GenericAPIView, get_object_or_404
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import BasePermission, IsAuthenticated
@@ -14,11 +14,17 @@ from rest_framework.response import Response
 
 from apps.core.pagination import keyset_page
 from apps.core.problems import ProblemDetailsMixin
+from apps.datasets.models import DatasetVersion
 from apps.users.authentication import get_profile
 from apps.users.models import User
 
-from .models import Model
-from .serializers import ModelSerializer, ModelWriteSerializer
+from .models import Model, ModelVersion, ModelVersionDatasetVersion
+from .serializers import (
+    ModelSerializer,
+    ModelVersionSerializer,
+    ModelVersionWriteSerializer,
+    ModelWriteSerializer,
+)
 
 
 class CanManageModels(BasePermission):
@@ -92,13 +98,7 @@ class ModelListView(ModelAPIView):
 
 class ModelDetailView(ModelAPIView):
     def get_object(self, *, lock=False):
-        value = self.kwargs["model_id"]
-        try:
-            model_id = UUID(value)
-            if str(model_id) != value:
-                raise ValueError
-        except ValueError as error:
-            raise ParseError("model_id debe ser un UUID canónico.") from error
+        model_id = _parse_uuid(self.kwargs["model_id"])
         queryset = self.get_queryset()
         if lock:
             queryset = queryset.select_for_update()
@@ -128,3 +128,77 @@ class ModelDetailView(ModelAPIView):
         except ProtectedError as error:
             raise ModelConflict("El modelo tiene versiones registradas.") from error
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+def _parse_uuid(value, field="model_id"):
+    try:
+        identifier = UUID(value)
+        if str(identifier) != value:
+            raise ValueError
+    except ValueError as error:
+        raise ParseError(f"{field} debe ser un UUID canónico.") from error
+    return identifier
+
+
+class ModelVersionListView(ModelAPIView):
+    def get(self, request, model_id):
+        model = get_object_or_404(self.get_queryset(), pk=_parse_uuid(model_id))
+        versions = model.versions.prefetch_related("dataset_usages")
+        page, next_cursor = keyset_page(
+            versions,
+            request.query_params,
+            salt="biogestor.model-versions.cursor",
+            scope=(str(model.pk),),
+        )
+        return Response(
+            {"items": ModelVersionSerializer(page, many=True).data, "next_cursor": next_cursor}
+        )
+
+    def post(self, request, model_id):
+        try:
+            with transaction.atomic():
+                model = get_object_or_404(
+                    self.get_queryset().select_for_update(), pk=_parse_uuid(model_id)
+                )
+                if request.stream is None:
+                    raise ParseError("El cuerpo JSON es obligatorio.")
+                serializer = ModelVersionWriteSerializer(data=request.data)
+                serializer.is_valid(raise_exception=True)
+                values = dict(serializer.validated_data)
+                usages = values.pop("dataset_usages")
+                snapshot_ids = {usage["dataset_version_id"] for usage in usages}
+                existing_ids = set(
+                    DatasetVersion.objects.filter(pk__in=snapshot_ids)
+                    .order_by("pk")
+                    .values_list("pk", flat=True)
+                )
+                if snapshot_ids - existing_ids:
+                    raise ValidationError(
+                        {"dataset_usages": ["Una o más versiones de dataset no existen."]}
+                    )
+
+                version = model.versions.create(created_by=get_profile(request.user), **values)
+                ModelVersionDatasetVersion.objects.bulk_create(
+                    [ModelVersionDatasetVersion(model_version=version, **usage) for usage in usages]
+                )
+        except IntegrityError as error:
+            diagnostics = getattr(error.__cause__, "diag", None)
+            if getattr(diagnostics, "constraint_name", None) != "ml_model_version_number_unique":
+                raise
+            raise ModelConflict("El número de versión ya existe para este modelo.") from error
+
+        return Response(
+            ModelVersionSerializer(version).data,
+            status=status.HTTP_201_CREATED,
+            headers={"Location": reverse("model-version-detail", args=[model.pk, version.pk])},
+        )
+
+
+class ModelVersionDetailView(ModelAPIView):
+    def get(self, request, model_id, model_version_id):
+        version = get_object_or_404(
+            ModelVersion.objects.prefetch_related("dataset_usages"),
+            model_id=_parse_uuid(model_id),
+            pk=_parse_uuid(model_version_id, field="model_version_id"),
+        )
+        return Response(ModelVersionSerializer(version).data)

@@ -527,6 +527,36 @@ La API devuelve `401` si falla la autenticación, `403` si el perfil carece de p
 
 La procedencia se guarda mediante `ModelVersionDatasetVersion`. Cada vínculo une una versión del modelo con la versión exacta del dataset y registra su uso (`training`, `validation` o `test`). Al registrar una versión, PostgreSQL exige al menos un vínculo de entrenamiento en la misma transacción.
 
+### Versiones de modelos
+
+Todas las rutas requieren JWT Bearer y un perfil administrador activo.
+
+| Método | Ruta | Respuesta exitosa |
+| --- | --- | --- |
+| `GET` | `/api/v1/models/{model_id}/versions/` | `200` con `items` y `next_cursor`. |
+| `POST` | `/api/v1/models/{model_id}/versions/` | `201` con la versión registrada y la cabecera `Location`. |
+| `GET` | `/api/v1/models/{model_id}/versions/{model_version_id}/` | `200` con la versión del modelo indicado. |
+
+La lista ordena por fecha de creación e identificador descendentes. Admite `limit` entre 1 y 100 (20 por defecto) y `cursor` para continuar en el mismo modelo.
+
+El alta requiere `version_number`, `artifact_uri`, `checksum` y `dataset_usages`. La URI debe identificar un objeto S3 en un bucket configurado en `BIOGESTOR_DATASET_VERSION_S3_BUCKETS`, la misma configuración usada por las versiones de datasets, e incluir el segmento `v<N>` antes del archivo, donde `N` es el número de versión. La API registra la referencia y el checksum SHA-256 suministrado sin descargar el objeto.
+
+```json
+{
+  "version_number": 1,
+  "artifact_uri": "s3://biogestor-seed/models/clasificador-demo/v1/model.bin",
+  "checksum": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+  "dataset_usages": [
+    {"dataset_version_id": "ab54e8e4-187a-4222-8222-e5bee2e3b5dc", "usage_type": "training"}
+  ]
+}
+```
+
+Sustituye el UUID del ejemplo por el de una versión de dataset registrada. Cada versión de dataset puede aparecer una vez en la petición y al menos un vínculo debe tener el uso `training`. La versión y sus vínculos se guardan en la misma transacción. Los campos de metadatos de una versión (`version_label`, `algorithm`, `status`, `metrics` y `parameters`) pertenecen a otra etapa del flujo y no se aceptan al registrar el artefacto.
+
+La API devuelve `409` si el número ya existe para ese modelo, `422` si la referencia o los vínculos son inválidos y `404` si la versión solicitada no pertenece al modelo indicado.
+
+
 ## Usuarios
 
 ```http

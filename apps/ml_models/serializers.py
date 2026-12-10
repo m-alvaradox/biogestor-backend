@@ -1,11 +1,19 @@
 from datetime import UTC
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import RegexValidator
 from rest_framework import serializers
 
+from apps.datasets.validators import validate_checksum, validate_storage_uri
 from apps.users.models import User
 
-from .models import SHORT_TEXT_PATTERN, SLUG_PATTERN, Model
+from .models import (
+    SHORT_TEXT_PATTERN,
+    SLUG_PATTERN,
+    Model,
+    ModelVersion,
+    ModelVersionDatasetVersion,
+)
 
 
 class JsonTextField(serializers.CharField):
@@ -101,3 +109,77 @@ class ModelSerializer(serializers.ModelSerializer):
             if data[field] is None:
                 del data[field]
         return data
+
+
+class DatasetUsageReadSerializer(serializers.Serializer):
+    dataset_version_id = serializers.UUIDField(read_only=True)
+    usage_type = serializers.CharField(read_only=True)
+
+
+class ModelVersionSerializer(serializers.ModelSerializer):
+    model_id = serializers.UUIDField(read_only=True)
+    created_by_id = serializers.IntegerField(read_only=True)
+    created_at = serializers.DateTimeField(default_timezone=UTC, read_only=True)
+    dataset_usages = DatasetUsageReadSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = ModelVersion
+        fields = (
+            "id",
+            "model_id",
+            "version_number",
+            "version_label",
+            "algorithm",
+            "status",
+            "metrics",
+            "parameters",
+            "artifact_uri",
+            "checksum",
+            "created_by_id",
+            "created_at",
+            "dataset_usages",
+        )
+
+
+class DatasetUsageWriteSerializer(serializers.Serializer):
+    dataset_version_id = serializers.UUIDField()
+    usage_type = serializers.ChoiceField(choices=ModelVersionDatasetVersion.UsageType.choices)
+
+
+class ModelVersionWriteSerializer(serializers.Serializer):
+    version_number = serializers.IntegerField(min_value=1, max_value=2_147_483_647)
+    artifact_uri = JsonTextField(max_length=2048, trim_whitespace=False)
+    checksum = JsonTextField(max_length=64, trim_whitespace=False, validators=[validate_checksum])
+    dataset_usages = DatasetUsageWriteSerializer(many=True, allow_empty=False)
+
+    def to_internal_value(self, data):
+        if not isinstance(data, dict):
+            raise serializers.ValidationError({"non_field_errors": ["Se requiere un objeto JSON."]})
+        unknown = data.keys() - self.fields.keys()
+        if unknown:
+            raise serializers.ValidationError(
+                {
+                    field: ["Campo no admitido al registrar una versión."]
+                    for field in sorted(unknown)
+                }
+            )
+        return super().to_internal_value(data)
+
+    def validate_dataset_usages(self, usages):
+        ids = {usage["dataset_version_id"] for usage in usages}
+        if len(ids) != len(usages):
+            raise serializers.ValidationError(
+                "Cada versión de dataset solo puede aparecer una vez."
+            )
+        if not any(
+            usage["usage_type"] == ModelVersionDatasetVersion.UsageType.TRAINING for usage in usages
+        ):
+            raise serializers.ValidationError("Incluye al menos un dataset de entrenamiento.")
+        return usages
+
+    def validate(self, attrs):
+        try:
+            validate_storage_uri(attrs["artifact_uri"], attrs["version_number"])
+        except DjangoValidationError as error:
+            raise serializers.ValidationError({"artifact_uri": error.messages}) from error
+        return attrs
