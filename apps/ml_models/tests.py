@@ -240,9 +240,7 @@ class ModelAPITests(APITestCase):
 
         for invalid in (duplicate, no_training):
             with self.subTest(dataset_usages=invalid["dataset_usages"]):
-                problem = self.assert_problem(
-                    self.client.post(url, invalid, format="json"), 422
-                )
+                problem = self.assert_problem(self.client.post(url, invalid, format="json"), 422)
                 self.assertIn("/dataset_usages", {error["field"] for error in problem["errors"]})
                 self.assertFalse(model.versions.exists())
 

@@ -158,7 +158,10 @@ class ModelVersionWriteSerializer(serializers.Serializer):
         unknown = data.keys() - self.fields.keys()
         if unknown:
             raise serializers.ValidationError(
-                {field: ["Campo no admitido al registrar una versión."] for field in sorted(unknown)}
+                {
+                    field: ["Campo no admitido al registrar una versión."]
+                    for field in sorted(unknown)
+                }
             )
         return super().to_internal_value(data)
 
