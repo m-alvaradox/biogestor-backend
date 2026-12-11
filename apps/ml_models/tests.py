@@ -153,6 +153,39 @@ class ModelAPITests(APITestCase):
         self.assertEqual(version.dataset_usages.count(), 1)
 
     @override_settings(DATASET_VERSION_ALLOWED_S3_BUCKETS={"biogestor-seed"})
+    def test_registers_https_artifact_and_requires_checksum(self):
+        model = Model.objects.create(**PAYLOAD)
+        dataset = Dataset.objects.create(name="Entrenamiento", type=Dataset.DatasetType.AUDIO)
+        snapshot = DatasetVersion.objects.create(
+            dataset=dataset,
+            version_number=1,
+            storage_uri="s3://biogestor-seed/audio/v1/manifest.json",
+            checksum=CHECKSUM,
+            created_by=self.admin,
+        )
+        url = reverse("model-version-list", args=[model.pk])
+        payload = {
+            "version_number": 1,
+            "artifact_uri": "https://huggingface.co/example/model",
+            "checksum": CHECKSUM,
+            "dataset_usages": [{"dataset_version_id": str(snapshot.pk), "usage_type": "training"}],
+        }
+
+        response = self.client.post(url, payload, format="json")
+
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        version = model.versions.get(version_number=1)
+        self.assertEqual(version.artifact_uri, "https://huggingface.co/example/model")
+
+        missing_checksum = self.client.post(
+            url,
+            {key: value for key, value in payload.items() if key != "checksum"},
+            format="json",
+        )
+        self.assert_problem(missing_checksum, 422)
+        self.assertEqual(model.versions.count(), 1)
+
+    @override_settings(DATASET_VERSION_ALLOWED_S3_BUCKETS={"biogestor-seed"})
     def test_rejects_invalid_version_without_saving_it(self):
         model = Model.objects.create(**PAYLOAD)
         dataset = Dataset.objects.create(name="Entrenamiento", type=Dataset.DatasetType.AUDIO)
@@ -174,7 +207,7 @@ class ModelAPITests(APITestCase):
         cases = (
             (
                 "/artifact_uri",
-                {"artifact_uri": "s3://biogestor-seed/models/aqua-voice/v2/model.bin"},
+                {"artifact_uri": "javascript:alert(1)"},
             ),
             (
                 "/dataset_usages",

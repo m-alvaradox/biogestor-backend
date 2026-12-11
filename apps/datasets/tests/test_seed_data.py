@@ -58,6 +58,12 @@ class SeedDataTests(TestCase):
         self.assertEqual(custom.metadata, {"custom": ["preservado", None, 3]})
         self.assertEqual(empty.metadata, {})
 
+    def test_seeded_datasets_keep_storage_uri_alias_in_sync(self):
+        run_seed()
+
+        for dataset in Dataset.objects.all():
+            self.assertEqual(dataset.storage_uri, dataset.s3_uri)
+
     def test_running_twice_does_not_duplicate(self):
         run_seed()
         run_seed()

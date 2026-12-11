@@ -2,10 +2,11 @@
 
 from uuid import uuid4
 
+from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator, RegexValidator
 from django.db import models
 
-from apps.datasets.validators import validate_checksum
+from apps.datasets.validators import validate_checksum, validate_storage_uri
 
 SLUG_PATTERN = r"\A[a-z0-9]+(-[a-z0-9]+)*\Z"
 SHORT_TEXT_PATTERN = r"(?s)\A\S(.*\S)?\Z"
@@ -154,6 +155,13 @@ class ModelVersion(models.Model):
 
     def __str__(self):
         return f"{self.model_id} v{self.version_number}"
+
+    def clean(self):
+        super().clean()
+        try:
+            validate_storage_uri(self.artifact_uri, self.version_number)
+        except ValidationError as error:
+            raise ValidationError({"artifact_uri": error.messages}) from error
 
 
 class ModelVersionDatasetVersion(models.Model):

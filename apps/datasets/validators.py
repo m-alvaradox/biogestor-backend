@@ -2,6 +2,8 @@
 
 import json
 import re
+from ipaddress import ip_address
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -14,10 +16,9 @@ _KEY_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
-def validate_storage_uri(value, version_number):
-    """Validate a stable object reference without contacting S3."""
-    if not isinstance(value, str) or len(value) > 2048 or not value.startswith("s3://"):
-        raise ValidationError("Utiliza una referencia de objeto s3://<bucket>/<clave>.")
+def _validate_s3_uri(value):
+    if not value.startswith("s3://"):
+        return False
 
     bucket, separator, key = value[5:].partition("/")
     if (
@@ -29,21 +30,74 @@ def validate_storage_uri(value, version_number):
     ):
         raise ValidationError("El nombre del bucket S3 no es válido.")
 
-    segments = key.split("/")
+    segments = key.rstrip("/").split("/")
     if (
         not separator
         or len(key) > 1024
+        or not key
+        or "//" in key
         or any(
-            segment in {".", ".."} or not _KEY_SEGMENT.fullmatch(segment) for segment in segments
+            segment in {".", ".."} or not _KEY_SEGMENT.fullmatch(segment)
+            for segment in segments
         )
     ):
         raise ValidationError("La clave S3 debe identificar un objeto de hasta 1024 caracteres.")
 
-    if f"v{version_number}" not in segments[:-1]:
-        raise ValidationError("Incluye el segmento v<version_number> antes del archivo.")
+    return True
 
-    if bucket not in settings.DATASET_VERSION_ALLOWED_S3_BUCKETS:
-        raise ValidationError("El bucket S3 no está autorizado para registrar versiones.")
+
+def _validate_https_uri(value):
+    if not value.startswith("https://"):
+        return False
+
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError as error:
+        raise ValidationError("La referencia HTTPS no es válida.") from error
+
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or port is not None and not 1 <= port <= 65535
+        or "\\" in value
+        or any(character.isspace() or ord(character) < 32 for character in value)
+    ):
+        raise ValidationError("La referencia HTTPS no es válida.")
+
+    hostname = parsed.hostname.rstrip(".")
+    try:
+        ip_address(hostname)
+    except ValueError:
+        labels = hostname.split(".")
+        if (
+            len(labels) < 2
+            or any(
+                not label
+                or len(label) > 63
+                or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?", label)
+                for label in labels
+            )
+        ):
+            raise ValidationError("La referencia HTTPS no es válida.")
+
+    return True
+
+
+def validate_storage_uri(value, version_number=None):
+    """Validate an external reference without resolving or accessing it."""
+    if not isinstance(value, str) or len(value) > 2048:
+        raise ValidationError("Utiliza una referencia HTTPS o s3:// válida.")
+
+    if not _validate_s3_uri(value) and not _validate_https_uri(value):
+        raise ValidationError("Utiliza una referencia HTTPS o s3:// válida.")
+
+    if value.startswith("s3://") and version_number is not None:
+        bucket = value[5:].partition("/")[0]
+        if bucket not in settings.DATASET_VERSION_ALLOWED_S3_BUCKETS:
+            raise ValidationError("El bucket S3 no está autorizado para registrar versiones.")
 
 
 def validate_checksum(value):

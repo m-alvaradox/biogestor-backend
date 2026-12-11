@@ -25,10 +25,23 @@ class DatasetListSerializer(serializers.ModelSerializer):
 
 
 class DatasetStorageSerializer(serializers.ModelSerializer):
+    s3_uri = serializers.CharField(
+        source="storage_uri",
+        required=False,
+        allow_null=True,
+        validators=[validate_storage_uri],
+    )
+
     class Meta:
         model = Dataset
         fields = ["s3_uri", "file_format", "size_bytes", "file_count"]
-        extra_kwargs = {"s3_uri": {"validators": []}}
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data["s3_uri"] = (
+            instance.storage_uri if instance.storage_uri is not None else instance.s3_uri
+        )
+        return data
 
 
 class DatasetCreateSerializer(serializers.ModelSerializer):
@@ -38,6 +51,11 @@ class DatasetCreateSerializer(serializers.ModelSerializer):
         allow_null=True,
     )
     storage = DatasetStorageSerializer(source="*", required=False)
+    storage_uri = serializers.CharField(
+        required=False,
+        allow_null=True,
+        validators=[validate_storage_uri],
+    )
     metadata = serializers.JSONField(required=False, validators=[validate_dataset_metadata])
 
     class Meta:
@@ -51,6 +69,7 @@ class DatasetCreateSerializer(serializers.ModelSerializer):
             "created_at",
             "description",
             "metadata",
+            "storage_uri",
             "species",
             "farm",
             "pool",
@@ -69,9 +88,28 @@ class DatasetCreateSerializer(serializers.ModelSerializer):
         return value
 
     def validate(self, attrs):
-        s3_uri = attrs.get("s3_uri")
-        if s3_uri:
-            duplicates = Dataset.objects.filter(s3_uri=s3_uri)
+        storage_uri_present = "storage_uri" in self.initial_data
+        nested_storage = self.initial_data.get("storage")
+        nested_uri_present = isinstance(nested_storage, dict) and "s3_uri" in nested_storage
+
+        if storage_uri_present and nested_uri_present:
+            if self.initial_data["storage_uri"] != nested_storage["s3_uri"]:
+                raise serializers.ValidationError(
+                    {
+                        "storage_uri": [
+                            "No puede indicar dos referencias distintas.",
+                        ]
+                    }
+                )
+
+        effective_uri = attrs.get("storage_uri")
+        if effective_uri is not None:
+            attrs["s3_uri"] = effective_uri
+        elif storage_uri_present or nested_uri_present:
+            attrs["s3_uri"] = None
+
+        if effective_uri and effective_uri.startswith("s3://"):
+            duplicates = Dataset.objects.filter(s3_uri=effective_uri)
             if self.instance is not None:
                 duplicates = duplicates.exclude(pk=self.instance.pk)
             if duplicates.exists():
@@ -103,6 +141,7 @@ class DatasetDetailSerializer(DatasetListSerializer):
         fields = DatasetListSerializer.Meta.fields + [
             "description",
             "metadata",
+            "storage_uri",
             "species",
             "farm",
             "pool",

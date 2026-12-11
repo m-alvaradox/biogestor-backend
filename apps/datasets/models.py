@@ -57,6 +57,12 @@ class Dataset(models.Model):
     # Prototype detail view: metadata
     description = models.TextField(blank=True, null=True)
     metadata = models.JSONField(default=dict, blank=True, validators=[validate_dataset_metadata])
+    storage_uri = models.CharField(
+        max_length=2048,
+        blank=True,
+        null=True,
+        validators=[validate_storage_uri],
+    )
     species = models.CharField(max_length=100, blank=True, null=True)
     farm = models.CharField(max_length=100, blank=True, null=True)
     pool = models.CharField(max_length=50, blank=True, null=True)
@@ -76,7 +82,7 @@ class Dataset(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=["s3_uri"],
-                condition=~models.Q(s3_uri=""),
+                condition=models.Q(s3_uri__startswith="s3://"),
                 name="dataset_unique_s3_uri",
                 violation_error_message="Ya existe un dataset con esta referencia de S3.",
             ),

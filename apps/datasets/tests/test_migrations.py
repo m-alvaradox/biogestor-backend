@@ -197,3 +197,77 @@ class DatasetMetadataRepairMigrationTests(TransactionTestCase):
         dataset.refresh_from_db()
         self.assertEqual(dataset.name, "Metadatos reparados")
         self.assertEqual(dataset.metadata, expected_metadata)
+
+
+class DatasetStorageUriMigrationTests(TransactionTestCase):
+    migrate_from = ("datasets", "0006_repair_dataset_metadata_keys")
+    migrate_to = ("datasets", "0009_dataset_s3_uri_unique_for_s3")
+
+    def setUp(self):
+        super().setUp()
+        executor = MigrationExecutor(connection)
+        executor.migrate([self.migrate_from])
+        old_apps = executor.loader.project_state([self.migrate_from]).apps
+        Dataset = old_apps.get_model("datasets", "Dataset")
+
+        self.s3_dataset = Dataset.objects.create(
+            name="Referencia S3",
+            type="audio",
+            description="Descripción",
+            metadata={"count": 12, "valid": True},
+            s3_uri="s3://biogestor-data/audio/prefix/",
+            file_format=".WAV",
+            size_bytes=4700000,
+            file_count=12,
+        )
+        self.empty_dataset = Dataset.objects.create(
+            name="Sin referencia",
+            type="text",
+            s3_uri="",
+            metadata={"empty": None},
+        )
+
+        executor = MigrationExecutor(connection)
+        executor.migrate([self.migrate_to])
+        self.apps = executor.loader.project_state([self.migrate_to]).apps
+
+    def tearDown(self):
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())
+        super().tearDown()
+
+    def test_copies_references_and_preserves_adp_01_and_adp_02_data(self):
+        Dataset = self.apps.get_model("datasets", "Dataset")
+
+        s3_dataset = Dataset.objects.get(pk=self.s3_dataset.pk)
+        empty_dataset = Dataset.objects.get(pk=self.empty_dataset.pk)
+
+        self.assertEqual(s3_dataset.storage_uri, "s3://biogestor-data/audio/prefix/")
+        self.assertEqual(s3_dataset.s3_uri, "s3://biogestor-data/audio/prefix/")
+        self.assertEqual(s3_dataset.description, "Descripción")
+        self.assertEqual(s3_dataset.metadata, {"count": 12, "valid": True})
+        self.assertEqual(s3_dataset.file_format, ".WAV")
+        self.assertEqual(s3_dataset.size_bytes, 4700000)
+        self.assertEqual(s3_dataset.file_count, 12)
+        self.assertEqual(empty_dataset.storage_uri, "")
+        self.assertEqual(empty_dataset.metadata, {"empty": None})
+
+    def test_https_references_do_not_use_s3_uniqueness(self):
+        Dataset = self.apps.get_model("datasets", "Dataset")
+        Dataset.objects.create(
+            name="HTTPS uno",
+            type="other",
+            storage_uri="https://example.com/dataset",
+            s3_uri="https://example.com/dataset",
+        )
+        Dataset.objects.create(
+            name="HTTPS dos",
+            type="other",
+            storage_uri="https://example.com/dataset",
+            s3_uri="https://example.com/dataset",
+        )
+
+        self.assertEqual(
+            Dataset.objects.filter(storage_uri="https://example.com/dataset").count(),
+            2,
+        )

@@ -118,6 +118,29 @@ class DatasetVersionTests(APITestCase):
         self.assertEqual(DatasetVersion.objects.count(), 2)
         self.assertEqual(DatasetVersion.objects.get(pk=first.json()["id"]).metadata, metadata)
 
+    def test_accepts_https_and_s3_prefix_references(self):
+        https = self.register(
+            self.dataset,
+            number=3,
+            storage_uri="https://drive.google.com/file/d/example",
+        )
+        s3_prefix = self.register(
+            self.other_dataset,
+            number=4,
+            storage_uri=f"s3://{BUCKET}/datasets/{self.other_dataset.pk}/",
+        )
+
+        self.assertEqual(https.status_code, 201, https.content.decode())
+        self.assertEqual(s3_prefix.status_code, 201, s3_prefix.content.decode())
+        self.assertEqual(
+            DatasetVersion.objects.get(pk=https.json()["id"]).storage_uri,
+            "https://drive.google.com/file/d/example",
+        )
+        self.assertEqual(
+            DatasetVersion.objects.get(pk=s3_prefix.json()["id"]).storage_uri,
+            f"s3://{BUCKET}/datasets/{self.other_dataset.pk}/",
+        )
+
     def test_database_enforces_unique_and_positive_version_numbers(self):
         DatasetVersion.objects.create(
             dataset=self.dataset, created_by=self.admin, **self.payload(self.dataset)
@@ -141,7 +164,7 @@ class DatasetVersionTests(APITestCase):
             dataset=self.dataset, created_by=self.admin, **self.payload(self.dataset)
         )
         version.full_clean()
-        version.storage_uri = version.storage_uri.replace("/v3/", "/v2/")
+        version.storage_uri = "javascript:alert(1)"
         version.metadata = ["manifest"]
 
         with self.assertRaises(ValidationError) as caught:
@@ -153,12 +176,12 @@ class DatasetVersionTests(APITestCase):
         uri = self.payload(self.dataset)["storage_uri"]
         cases = {
             "versión cero": {"version_number": 0},
-            "segmento de otra versión": {"storage_uri": uri.replace("/v3/", "/v2/")},
             "bucket fuera de la lista": {"storage_uri": uri.replace(BUCKET, "otro-bucket")},
             "bucket con puntos consecutivos": {"storage_uri": uri.replace(BUCKET, "bucket..x")},
-            "clave que termina en barra": {"storage_uri": f"{uri}/"},
             "segmento relativo": {"storage_uri": uri.replace("/v3/", "/v3/../")},
             "referencia con consulta": {"storage_uri": f"{uri}?token=ficticio"},
+            "esquema inseguro": {"storage_uri": "javascript:alert(1)"},
+            "credenciales HTTPS": {"storage_uri": "https://user:password@example.com/data"},
             "checksum inválido": {"checksum": CHECKSUM.upper()},
             "metadata que no es un objeto": {"metadata": ["archivo"]},
             "metadata con carácter nulo": {"metadata": {"paths": ["archivo\0.json"]}},

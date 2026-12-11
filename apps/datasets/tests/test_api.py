@@ -210,6 +210,81 @@ class DatasetListEndpointTests(AuthenticatedAPITestCase):
         )
         self.assertEqual(dataset.file_count, 25)
 
+    def test_creates_dataset_with_https_storage_uri(self):
+        response = self.client.post(
+            self.url,
+            {
+                "name": "Dataset externo",
+                "type": "other",
+                "storage_uri": "https://drive.google.com/file/d/example",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        body = response.json()
+        dataset = Dataset.objects.get(pk=body["id"])
+        self.assertEqual(body["storage_uri"], "https://drive.google.com/file/d/example")
+        self.assertEqual(body["storage"]["s3_uri"], "https://drive.google.com/file/d/example")
+        self.assertEqual(dataset.storage_uri, "https://drive.google.com/file/d/example")
+        self.assertEqual(dataset.s3_uri, "https://drive.google.com/file/d/example")
+
+    def test_creates_dataset_with_s3_prefix_using_storage_uri(self):
+        response = self.client.post(
+            self.url,
+            {
+                "name": "Dataset S3",
+                "type": "audio",
+                "storage_uri": "s3://biogestor-data/audio/batch-002/",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        dataset = Dataset.objects.get(pk=response.json()["id"])
+        self.assertEqual(dataset.storage_uri, "s3://biogestor-data/audio/batch-002/")
+        self.assertEqual(dataset.s3_uri, dataset.storage_uri)
+
+    def test_rejects_conflicting_storage_uri_formats(self):
+        response = self.client.post(
+            self.url,
+            {
+                "name": "Referencias distintas",
+                "type": "other",
+                "storage_uri": "https://example.com/one",
+                "storage": {"s3_uri": "https://example.com/two"},
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("storage_uri", response.json())
+        self.assertEqual(Dataset.objects.count(), 0)
+
+    def test_rejects_invalid_external_references(self):
+        invalid_references = [
+            "http://example.com/data",
+            "javascript:alert(1)",
+            "data:text/plain,test",
+            "file:///tmp/data",
+            "https://user:password@example.com/data",
+            "https:///missing-host",
+            "s3://bucket",
+            "s3://bucket/key?token=value",
+        ]
+
+        for storage_uri in invalid_references:
+            with self.subTest(storage_uri=storage_uri):
+                response = self.client.post(
+                    self.url,
+                    {"name": "Referencia inválida", "type": "other", "storage_uri": storage_uri},
+                    format="json",
+                )
+
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("storage_uri", response.json())
+                self.assertEqual(Dataset.objects.count(), 0)
+
     def test_rejects_invalid_metadata_as_a_field_error(self):
         payloads = [
             None,
@@ -424,6 +499,7 @@ class DatasetDetailEndpointTests(AuthenticatedAPITestCase):
             "Grabaciones de una jornada de muestreo.",
         )
         self.assertEqual(audio_body["metadata"], audio.metadata)
+        self.assertEqual(audio_body["storage_uri"], audio.storage_uri)
         self.assertEqual(audio_body["capture_date"], "2024-10-12")
         self.assertEqual(audio_body["type_metadata"]["sample_rate"], 44100)
         self.assertEqual(
@@ -457,6 +533,7 @@ class DatasetDetailEndpointTests(AuthenticatedAPITestCase):
                 "created_at",
                 "description",
                 "metadata",
+                "storage_uri",
                 "species",
                 "farm",
                 "pool",
@@ -727,6 +804,72 @@ class DatasetDetailEndpointTests(AuthenticatedAPITestCase):
         self.assertEqual(dataset.file_format, ".WAV")
         self.assertEqual(dataset.size_bytes, 4_700_000)
         self.assertEqual(dataset.file_count, 25)
+
+    def test_patch_updates_storage_uri_and_preserves_other_storage_fields(self):
+        dataset = create_dataset(
+            "Dataset con referencia",
+            storage_uri="https://example.com/original",
+            s3_uri="https://example.com/original",
+            file_format=".CSV",
+            size_bytes=1500,
+            file_count=8,
+        )
+
+        response = self.client.patch(
+            self.url(dataset.pk),
+            {"storage_uri": "https://drive.google.com/file/d/updated"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        dataset.refresh_from_db()
+        self.assertEqual(dataset.storage_uri, "https://drive.google.com/file/d/updated")
+        self.assertEqual(dataset.s3_uri, dataset.storage_uri)
+        self.assertEqual(dataset.file_format, ".CSV")
+        self.assertEqual(dataset.size_bytes, 1500)
+        self.assertEqual(dataset.file_count, 8)
+
+    def test_patch_clears_storage_uri_and_preserves_other_storage_fields(self):
+        dataset = create_dataset(
+            "Dataset con referencia",
+            storage_uri="https://example.com/original",
+            s3_uri="https://example.com/original",
+            file_format=".CSV",
+            size_bytes=1500,
+            file_count=8,
+        )
+
+        response = self.client.patch(
+            self.url(dataset.pk),
+            {"storage_uri": None},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        dataset.refresh_from_db()
+        self.assertIsNone(dataset.storage_uri)
+        self.assertIsNone(dataset.s3_uri)
+        self.assertEqual(dataset.file_format, ".CSV")
+        self.assertEqual(dataset.size_bytes, 1500)
+        self.assertEqual(dataset.file_count, 8)
+
+    def test_patch_preserves_storage_uri_when_omitted(self):
+        dataset = create_dataset(
+            "Dataset con referencia",
+            storage_uri="https://example.com/original",
+            s3_uri="https://example.com/original",
+        )
+
+        response = self.client.patch(
+            self.url(dataset.pk),
+            {"name": "Dataset renombrado"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        dataset.refresh_from_db()
+        self.assertEqual(dataset.storage_uri, "https://example.com/original")
+        self.assertEqual(dataset.s3_uri, dataset.storage_uri)
 
     def test_patch_rejects_future_capture_date(self):
         dataset = create_dataset("Dataset original")

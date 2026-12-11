@@ -375,12 +375,14 @@ def seed_datasets():
         owner_email = data.pop("owner_email", None)
         data["owner"] = user(owner_email) if owner_email else None
         data["metadata"] = historical_metadata(data)
+        data["storage_uri"] = s3_uri
         dataset, created = Dataset.objects.get_or_create(
             s3_uri=s3_uri,
             defaults=data,
         )
         if not created:
             data.pop("metadata")
+            data.pop("storage_uri")
             Dataset.objects.filter(pk=dataset.pk).update(**data)
         created_count += created
     return created_count, len(DATASETS)
