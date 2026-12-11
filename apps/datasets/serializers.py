@@ -94,6 +94,7 @@ class DatasetDetailSerializer(DatasetListSerializer):
 
     class Meta(DatasetListSerializer.Meta):
         fields = DatasetListSerializer.Meta.fields + [
+            "description",
             "species",
             "farm",
             "pool",

@@ -358,6 +358,7 @@ class DatasetDetailEndpointTests(AuthenticatedAPITestCase):
         audio = create_dataset(
             "Lote de audio de tilapia 001",
             owner=owner,
+            description="Grabaciones de una jornada de muestreo.",
             species="Tilapia (Oreochromis niloticus)",
             farm="Aquamar Norte",
             pool="Piscina A-3",
@@ -381,6 +382,10 @@ class DatasetDetailEndpointTests(AuthenticatedAPITestCase):
         self.assertEqual(audio_body["id"], audio.pk)
         self.assertEqual(audio_body["name"], "Lote de audio de tilapia 001")
         self.assertEqual(audio_body["owner"], {"id": owner.id, "name": "Ana Lima"})
+        self.assertEqual(
+            audio_body["description"],
+            "Grabaciones de una jornada de muestreo.",
+        )
         self.assertEqual(audio_body["capture_date"], "2024-10-12")
         self.assertEqual(audio_body["type_metadata"]["sample_rate"], 44100)
         self.assertEqual(
@@ -412,6 +417,7 @@ class DatasetDetailEndpointTests(AuthenticatedAPITestCase):
                 "status",
                 "owner",
                 "created_at",
+                "description",
                 "species",
                 "farm",
                 "pool",
@@ -440,6 +446,7 @@ class DatasetDetailEndpointTests(AuthenticatedAPITestCase):
         for field in [
             "status",
             "owner",
+            "description",
             "species",
             "farm",
             "pool",
@@ -524,6 +531,75 @@ class DatasetDetailEndpointTests(AuthenticatedAPITestCase):
         self.assertEqual(dataset.description, "Descripción modificada")
         self.assertEqual(dataset.name, "Dataset original")
         self.assertEqual(dataset.species, "Tilapia")
+
+    def test_patch_can_clear_description(self):
+        dataset = create_dataset(
+            "Dataset con descripción",
+            description="Descripción que será eliminada",
+        )
+
+        response = self.client.patch(
+            self.url(dataset.pk),
+            {"description": None},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.content.decode())
+
+        dataset.refresh_from_db()
+        self.assertIsNone(dataset.description)
+
+    def test_patch_preserves_historical_fields_when_updating_name(self):
+        dataset = create_dataset(
+            "Dataset original",
+            description="Descripción histórica",
+            species="Tilapia",
+            s3_uri="s3://biogestor-data/audio/historical/",
+            file_format=".WAV",
+            size_bytes=4_700_000,
+            file_count=25,
+        )
+
+        response = self.client.patch(
+            self.url(dataset.pk),
+            {"name": "Dataset renombrado"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.content.decode())
+
+        dataset.refresh_from_db()
+        self.assertEqual(dataset.name, "Dataset renombrado")
+        self.assertEqual(dataset.description, "Descripción histórica")
+        self.assertEqual(dataset.species, "Tilapia")
+        self.assertEqual(dataset.s3_uri, "s3://biogestor-data/audio/historical/")
+        self.assertEqual(dataset.file_format, ".WAV")
+        self.assertEqual(dataset.size_bytes, 4_700_000)
+        self.assertEqual(dataset.file_count, 25)
+
+    def test_patch_preserves_historical_storage_fields_when_updating_reference(self):
+        dataset = create_dataset(
+            "Dataset con referencia",
+            s3_uri="s3://biogestor-data/audio/original/",
+            file_format=".WAV",
+            size_bytes=4_700_000,
+            file_count=25,
+        )
+
+        response = self.client.patch(
+            self.url(dataset.pk),
+            {"storage": {"s3_uri": "s3://biogestor-data/audio/updated/"}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.content.decode())
+
+        dataset.refresh_from_db()
+        self.assertEqual(dataset.name, "Dataset con referencia")
+        self.assertEqual(dataset.s3_uri, "s3://biogestor-data/audio/updated/")
+        self.assertEqual(dataset.file_format, ".WAV")
+        self.assertEqual(dataset.size_bytes, 4_700_000)
+        self.assertEqual(dataset.file_count, 25)
 
     def test_patch_rejects_future_capture_date(self):
         dataset = create_dataset("Dataset original")
