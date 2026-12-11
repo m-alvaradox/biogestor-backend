@@ -12,6 +12,16 @@ from apps.datasets.serializers import DatasetUpdateSerializer
 from apps.ml_models.models import MODEL_STATUS_IDS
 from apps.users.models import User
 
+from .adp12_fixture import (
+    ARTIFACT_URI,
+    DATASET_URI,
+    LEGACY_TARGET,
+    MODEL_ID,
+    MODEL_VERSION_ID,
+    SNAPSHOT_IDS,
+    create_legacy_records,
+)
+
 
 def migrate_to_latest():
     executor = MigrationExecutor(connection)
@@ -53,6 +63,58 @@ def migrate_to_latest():
 
 def restore_latest_migrations_after_test(test_case):
     test_case.addCleanup(migrate_to_latest)
+
+
+@tag("migration_executor")
+class Adp12UpgradeTests(TransactionTestCase):
+    def test_upgrades_legacy_data_and_retains_exact_version_relationships(self):
+        self.addCleanup(migrate_to_latest)
+        executor = MigrationExecutor(connection)
+        targets = [("datasets", "0003_datasetversion"), LEGACY_TARGET]
+        executor.migrate(targets)
+        apps = executor.loader.project_state(targets).apps
+        records = create_legacy_records(apps)
+
+        migrate_to_latest()
+        executor = MigrationExecutor(connection)
+        current_apps = executor.loader.project_state().apps
+        dataset = current_apps.get_model("datasets", "Dataset").objects.get(pk=records.dataset_id)
+        self.assertEqual(dataset.owner_id, records.author_id)
+        self.assertEqual(dataset.description, "Descripción histórica")
+        self.assertEqual(dataset.storage_uri, DATASET_URI)
+        self.assertEqual(dataset.file_count, 2)
+        self.assertEqual(
+            dataset.metadata,
+            {
+                "species": "Etiqueta anterior",
+                "legacy_species": "Tilapia",
+                "samples": [1, False, None],
+            },
+        )
+        self.assertEqual(dataset.type_entry.name, "Audio")
+        self.assertEqual(dataset.status_entry.name, "Procesando")
+
+        model = current_apps.get_model("ml_models", "Model").objects.get(pk=MODEL_ID)
+        self.assertEqual(model.category, "computational")
+        self.assertIsNone(model.owner_id)
+        version = model.versions.get(pk=MODEL_VERSION_ID)
+        self.assertEqual(version.version_label, "2.1.0")
+        self.assertEqual(version.status_entry_id, MODEL_STATUS_IDS["approved"])
+        self.assertEqual(version.artifact_uri, ARTIFACT_URI)
+        self.assertEqual(version.checksum, "c" * 64)
+        self.assertEqual(version.metrics, {"accuracy": 0.83})
+        self.assertCountEqual(
+            version.dataset_usages.values_list("dataset_version_id", "usage_type"),
+            [(SNAPSHOT_IDS[0], "training"), (SNAPSHOT_IDS[1], "validation")],
+        )
+        self.assertEqual(
+            list(
+                dataset.versions.order_by("version_number").values_list(
+                    "id", "version_label", "checksum"
+                )
+            ),
+            [(SNAPSHOT_IDS[0], "v1", "1" * 64), (SNAPSHOT_IDS[1], "v2", "2" * 64)],
+        )
 
 
 @tag("migration_executor")
