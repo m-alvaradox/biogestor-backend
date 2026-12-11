@@ -171,12 +171,20 @@ class DatasetListEndpointTests(AuthenticatedAPITestCase):
         self.assertEqual(body["name"], "Nuevo dataset")
         self.assertEqual(body["type"], "audio")
         self.assertEqual(body["status"], "active")
+        self.assertEqual(body["metadata"], {})
         self.assertEqual(dataset.name, "Nuevo dataset")
+        self.assertEqual(dataset.metadata, {})
 
     def test_creates_dataset_with_metadata_and_storage(self):
         payload = {
             "name": "Grabaciones de camarón",
             "type": "audio",
+            "metadata": {
+                "species": "Penaeus vannamei",
+                "sample_count": 25,
+                "validated": True,
+                "samples": [1, None, {"depth": 3.5}],
+            },
             "species": "Penaeus vannamei",
             "type_metadata": {"sample_rate": 44100},
             "storage": {
@@ -192,6 +200,8 @@ class DatasetListEndpointTests(AuthenticatedAPITestCase):
         self.assertEqual(response.status_code, 201, response.content.decode())
 
         dataset = Dataset.objects.get(pk=response.json()["id"])
+        self.assertEqual(response.json()["metadata"], payload["metadata"])
+        self.assertEqual(dataset.metadata, payload["metadata"])
         self.assertEqual(dataset.species, "Penaeus vannamei")
         self.assertEqual(dataset.type_metadata["sample_rate"], 44100)
         self.assertEqual(
@@ -199,6 +209,27 @@ class DatasetListEndpointTests(AuthenticatedAPITestCase):
             "s3://biogestor-data/audio/batch-001/",
         )
         self.assertEqual(dataset.file_count, 25)
+
+    def test_rejects_invalid_metadata_as_a_field_error(self):
+        payloads = [
+            None,
+            [],
+            {"": "sin nombre"},
+            {"   ": "nombre vacío"},
+            {"nested": {"": "sin nombre"}},
+        ]
+
+        for metadata in payloads:
+            with self.subTest(metadata=metadata):
+                response = self.client.post(
+                    self.url,
+                    {"name": "Metadatos inválidos", "type": "audio", "metadata": metadata},
+                    format="json",
+                )
+
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("metadata", response.json())
+                self.assertEqual(Dataset.objects.count(), 0)
 
     def test_rejects_missing_required_fields(self):
         payloads = [
@@ -359,6 +390,12 @@ class DatasetDetailEndpointTests(AuthenticatedAPITestCase):
             "Lote de audio de tilapia 001",
             owner=owner,
             description="Grabaciones de una jornada de muestreo.",
+            metadata={
+                "species": "Tilapia",
+                "sample_count": 1247,
+                "validated": True,
+                "samples": [1, None, {"depth": 3.5}],
+            },
             species="Tilapia (Oreochromis niloticus)",
             farm="Aquamar Norte",
             pool="Piscina A-3",
@@ -386,6 +423,7 @@ class DatasetDetailEndpointTests(AuthenticatedAPITestCase):
             audio_body["description"],
             "Grabaciones de una jornada de muestreo.",
         )
+        self.assertEqual(audio_body["metadata"], audio.metadata)
         self.assertEqual(audio_body["capture_date"], "2024-10-12")
         self.assertEqual(audio_body["type_metadata"]["sample_rate"], 44100)
         self.assertEqual(
@@ -418,6 +456,7 @@ class DatasetDetailEndpointTests(AuthenticatedAPITestCase):
                 "owner",
                 "created_at",
                 "description",
+                "metadata",
                 "species",
                 "farm",
                 "pool",
@@ -455,6 +494,7 @@ class DatasetDetailEndpointTests(AuthenticatedAPITestCase):
         ]:
             with self.subTest(field=field):
                 self.assertIsNone(body[field])
+        self.assertEqual(body["metadata"], {})
         self.assertEqual(
             body["storage"],
             {"s3_uri": None, "file_format": None, "size_bytes": None, "file_count": None},
@@ -531,6 +571,93 @@ class DatasetDetailEndpointTests(AuthenticatedAPITestCase):
         self.assertEqual(dataset.description, "Descripción modificada")
         self.assertEqual(dataset.name, "Dataset original")
         self.assertEqual(dataset.species, "Tilapia")
+
+    def test_patch_preserves_metadata_when_omitted(self):
+        metadata = {"species": "Tilapia", "sample_count": 12}
+        dataset = create_dataset("Dataset con metadatos", metadata=metadata)
+
+        response = self.client.patch(
+            self.url(dataset.pk),
+            {"name": "Dataset renombrado"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        dataset.refresh_from_db()
+        self.assertEqual(dataset.metadata, metadata)
+
+    def test_patch_replaces_metadata_and_returns_result(self):
+        dataset = create_dataset(
+            "Dataset con metadatos",
+            metadata={"species": "Tilapia", "obsolete": True},
+        )
+
+        replacement = {"species": "Penaeus vannamei", "sample_count": 20}
+        response = self.client.patch(
+            self.url(dataset.pk),
+            {"metadata": replacement},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        self.assertEqual(response.json()["metadata"], replacement)
+        dataset.refresh_from_db()
+        self.assertEqual(dataset.metadata, replacement)
+
+    def test_patch_can_empty_metadata(self):
+        dataset = create_dataset(
+            "Dataset con metadatos",
+            metadata={"species": "Tilapia"},
+        )
+
+        response = self.client.patch(
+            self.url(dataset.pk),
+            {"metadata": {}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        self.assertEqual(response.json()["metadata"], {})
+        dataset.refresh_from_db()
+        self.assertEqual(dataset.metadata, {})
+
+    def test_patch_metadata_preserves_description_and_storage_reference(self):
+        dataset = create_dataset(
+            "Dataset con metadatos",
+            description="Descripción conservada",
+            s3_uri="s3://biogestor-data/audio/metadata/",
+            file_format=".WAV",
+            size_bytes=4700000,
+            file_count=25,
+        )
+
+        response = self.client.patch(
+            self.url(dataset.pk),
+            {"metadata": {"validated": True}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        dataset.refresh_from_db()
+        self.assertEqual(dataset.description, "Descripción conservada")
+        self.assertEqual(dataset.s3_uri, "s3://biogestor-data/audio/metadata/")
+        self.assertEqual(dataset.file_format, ".WAV")
+        self.assertEqual(dataset.size_bytes, 4700000)
+        self.assertEqual(dataset.file_count, 25)
+
+    def test_patch_rejects_invalid_metadata_as_a_field_error(self):
+        dataset = create_dataset("Dataset con metadatos", metadata={"valid": True})
+
+        response = self.client.patch(
+            self.url(dataset.pk),
+            {"metadata": None},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("metadata", response.json())
+        dataset.refresh_from_db()
+        self.assertEqual(dataset.metadata, {"valid": True})
 
     def test_patch_can_clear_description(self):
         dataset = create_dataset(

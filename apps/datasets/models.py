@@ -7,7 +7,12 @@ from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models.functions import Now
 
-from .validators import validate_checksum, validate_metadata_object, validate_storage_uri
+from .validators import (
+    validate_checksum,
+    validate_dataset_metadata,
+    validate_metadata_object,
+    validate_storage_uri,
+)
 
 
 class Dataset(models.Model):
@@ -51,6 +56,7 @@ class Dataset(models.Model):
 
     # Prototype detail view: metadata
     description = models.TextField(blank=True, null=True)
+    metadata = models.JSONField(default=dict, blank=True, validators=[validate_dataset_metadata])
     species = models.CharField(max_length=100, blank=True, null=True)
     farm = models.CharField(max_length=100, blank=True, null=True)
     pool = models.CharField(max_length=50, blank=True, null=True)

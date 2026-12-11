@@ -8,7 +8,12 @@ from apps.users.models import User
 from apps.users.serializers import UserSummarySerializer
 
 from .models import Dataset, DatasetVersion
-from .validators import validate_checksum, validate_metadata_object, validate_storage_uri
+from .validators import (
+    validate_checksum,
+    validate_dataset_metadata,
+    validate_metadata_object,
+    validate_storage_uri,
+)
 
 
 class DatasetListSerializer(serializers.ModelSerializer):
@@ -33,6 +38,7 @@ class DatasetCreateSerializer(serializers.ModelSerializer):
         allow_null=True,
     )
     storage = DatasetStorageSerializer(source="*", required=False)
+    metadata = serializers.JSONField(required=False, validators=[validate_dataset_metadata])
 
     class Meta:
         model = Dataset
@@ -44,6 +50,7 @@ class DatasetCreateSerializer(serializers.ModelSerializer):
             "owner",
             "created_at",
             "description",
+            "metadata",
             "species",
             "farm",
             "pool",
@@ -95,6 +102,7 @@ class DatasetDetailSerializer(DatasetListSerializer):
     class Meta(DatasetListSerializer.Meta):
         fields = DatasetListSerializer.Meta.fields + [
             "description",
+            "metadata",
             "species",
             "farm",
             "pool",

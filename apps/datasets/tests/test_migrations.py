@@ -1,0 +1,123 @@
+from datetime import date
+
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+from django.test import TransactionTestCase
+
+
+class DatasetHistoricalMetadataMigrationTests(TransactionTestCase):
+    migrate_from = ("datasets", "0003_datasetversion")
+    migrate_to = ("datasets", "0005_migrate_dataset_historical_metadata")
+
+    def setUp(self):
+        super().setUp()
+        executor = MigrationExecutor(connection)
+        executor.migrate([self.migrate_from])
+        old_apps = executor.loader.project_state([self.migrate_from]).apps
+
+        Dataset = old_apps.get_model("datasets", "Dataset")
+        Dataset.objects.create(
+            name="Sin metadatos",
+            type="text",
+            type_metadata=None,
+        )
+        Dataset.objects.create(
+            name="Metadatos históricos",
+            type="audio",
+            description="Descripción histórica",
+            species="Penaeus vannamei",
+            farm="Granja Norte",
+            pool="P-3",
+            capture_date=date(2024, 10, 12),
+            license="CC-BY-4.0",
+            type_metadata={
+                "count": 12,
+                "enabled": True,
+                "samples": [1, None, {"depth": 3.5}],
+                "nullable": None,
+                "nested": {"valid": False},
+            },
+            s3_uri="s3://biogestor-data/audio/historical/",
+            file_format=".WAV",
+            size_bytes=4700000,
+            file_count=12,
+        )
+        Dataset.objects.create(
+            name="Colisión de claves",
+            type="csv",
+            species="Valor histórico",
+            type_metadata={
+                "species": "Valor de type_metadata",
+                "legacy_species": "Otro valor existente",
+            },
+        )
+        Dataset.objects.create(
+            name="type_metadata no objeto",
+            type="other",
+            type_metadata=["uno", None, {"dos": 2}],
+        )
+
+        executor = MigrationExecutor(connection)
+        executor.migrate([self.migrate_to])
+        self.apps = executor.loader.project_state([self.migrate_to]).apps
+
+    def tearDown(self):
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())
+        super().tearDown()
+
+    def test_migrates_empty_and_varied_historical_metadata(self):
+        Dataset = self.apps.get_model("datasets", "Dataset")
+
+        empty = Dataset.objects.get(name="Sin metadatos")
+        varied = Dataset.objects.get(name="Metadatos históricos")
+
+        self.assertEqual(empty.metadata, {})
+        self.assertEqual(
+            varied.metadata,
+            {
+                "count": 12,
+                "enabled": True,
+                "samples": [1, None, {"depth": 3.5}],
+                "nullable": None,
+                "nested": {"valid": False},
+                "species": "Penaeus vannamei",
+                "farm": "Granja Norte",
+                "pool": "P-3",
+                "capture_date": "2024-10-12",
+                "license": "CC-BY-4.0",
+            },
+        )
+
+    def test_preserves_collisions_and_non_object_type_metadata(self):
+        Dataset = self.apps.get_model("datasets", "Dataset")
+
+        collision = Dataset.objects.get(name="Colisión de claves")
+        non_object = Dataset.objects.get(name="type_metadata no objeto")
+
+        self.assertEqual(
+            collision.metadata,
+            {
+                "species": "Valor de type_metadata",
+                "legacy_species": "Otro valor existente",
+                "legacy_species_2": "Valor histórico",
+            },
+        )
+        self.assertEqual(
+            non_object.metadata,
+            {"type_metadata": ["uno", None, {"dos": 2}]},
+        )
+
+    def test_preserves_adp_01_fields_and_storage(self):
+        Dataset = self.apps.get_model("datasets", "Dataset")
+
+        dataset = Dataset.objects.get(name="Metadatos históricos")
+
+        self.assertEqual(dataset.type, "audio")
+        self.assertEqual(dataset.status, "active")
+        self.assertIsNone(dataset.owner_id)
+        self.assertEqual(dataset.description, "Descripción histórica")
+        self.assertEqual(dataset.s3_uri, "s3://biogestor-data/audio/historical/")
+        self.assertEqual(dataset.file_format, ".WAV")
+        self.assertEqual(dataset.size_bytes, 4700000)
+        self.assertEqual(dataset.file_count, 12)

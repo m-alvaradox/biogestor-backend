@@ -67,7 +67,26 @@ def validate_metadata_object(value):
         if isinstance(item, dict):
             pending.extend(item.keys())
             pending.extend(item.values())
-        elif isinstance(item, (list, tuple)):
+        elif isinstance(item, list):
             pending.extend(item)
+        elif isinstance(item, tuple):
+            raise ValidationError("metadata solo puede contener valores JSON.")
         elif isinstance(item, str) and "\0" in item:
             raise ValidationError("metadata no puede contener caracteres nulos.")
+
+
+def validate_dataset_metadata(value):
+    validate_metadata_object(value)
+
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            for key, nested_value in item.items():
+                if not isinstance(key, str) or not key.strip():
+                    raise ValidationError(
+                        "Los nombres de campo de metadata deben ser texto no vacío."
+                    )
+                pending.append(nested_value)
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
