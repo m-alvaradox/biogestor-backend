@@ -4,6 +4,8 @@ from django.conf import settings
 from django.db import DatabaseError, connection
 from django.http import JsonResponse
 from django.views.decorators.http import require_GET
+from drf_spectacular.utils import extend_schema, inline_serializer
+from rest_framework import serializers
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
@@ -34,6 +36,18 @@ def health_database(_request):
     return JsonResponse({"status": "ok", "database": "ok"})
 
 
+@extend_schema(
+    tags=["Estado"],
+    summary="Consultar la prueba de integración",
+    description="Disponible con DEBUG activado y un registro semilla.",
+    responses={
+        200: inline_serializer(
+            "IntegrationProbeResult",
+            {"id": serializers.CharField(), "message": serializers.CharField()},
+        ),
+        404: None,
+    },
+)
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def integration(_request):

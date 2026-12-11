@@ -5,6 +5,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, connection, transaction
 from django.db.models import Max, Prefetch, ProtectedError, prefetch_related_objects
 from django.urls import reverse
+from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema
 from rest_framework import status
 from rest_framework.exceptions import APIException, NotAuthenticated, ParseError, ValidationError
 from rest_framework.generics import GenericAPIView, get_object_or_404
@@ -15,6 +16,7 @@ from rest_framework.response import Response
 
 from apps.core.pagination import keyset_page
 from apps.core.problems import ChecksumValidationError, ProblemDetailsMixin
+from apps.core.schema import CURSOR_PARAMS, cursor_page, problem_responses
 from apps.datasets.models import Dataset, DatasetVersion
 from apps.datasets.validators import available_version_label, validate_storage_uri
 from apps.datasets.views import _parse_dataset_id
@@ -29,6 +31,9 @@ from .serializers import (
     ModelVersionWriteSerializer,
     ModelWriteSerializer,
 )
+
+MODEL_ID = OpenApiParameter("model_id", OpenApiTypes.UUID, OpenApiParameter.PATH)
+MODEL_VERSION_ID = OpenApiParameter("model_version_id", OpenApiTypes.UUID, OpenApiParameter.PATH)
 
 
 class CanManageModels(BasePermission):
@@ -82,7 +87,16 @@ class ModelAPIView(ProblemDetailsMixin, GenericAPIView):
         return serializer.save()
 
 
+@extend_schema(tags=["Modelos"])
 class ModelListView(ModelAPIView):
+    @extend_schema(
+        operation_id="models_list",
+        parameters=CURSOR_PARAMS,
+        responses={
+            200: cursor_page("ModelPage", ModelSerializer),
+            **problem_responses(400, 401, 403),
+        },
+    )
     def get(self, request):
         page, next_cursor = keyset_page(
             self.get_queryset().select_related("type_entry", "subtype_entry"),
@@ -93,6 +107,10 @@ class ModelListView(ModelAPIView):
             {"items": ModelSerializer(page, many=True).data, "next_cursor": next_cursor}
         )
 
+    @extend_schema(
+        request=ModelWriteSerializer,
+        responses={201: ModelSerializer, **problem_responses(400, 401, 403, 409, 422)},
+    )
     def post(self, request):
         try:
             with transaction.atomic():
@@ -110,6 +128,7 @@ class ModelListView(ModelAPIView):
         )
 
 
+@extend_schema(tags=["Modelos"], parameters=[MODEL_ID])
 class ModelDetailView(ModelAPIView):
     def get_object(self, *, lock=False):
         model_id = _parse_uuid(self.kwargs["model_id"])
@@ -122,6 +141,7 @@ class ModelDetailView(ModelAPIView):
         self.check_object_permissions(self.request, model)
         return model
 
+    @extend_schema(responses={200: ModelSerializer, **problem_responses(400, 401, 403, 404)})
     def get(self, request, model_id):
         return Response(ModelSerializer(self.get_object()).data)
 
@@ -131,12 +151,15 @@ class ModelDetailView(ModelAPIView):
         model = self._save_model(request, model, partial=partial)
         return Response(ModelSerializer(model).data)
 
+    @extend_schema(responses={200: ModelSerializer, **problem_responses(400, 401, 403, 404, 422)})
     def put(self, request, model_id):
         return self._update(request, partial=False)
 
+    @extend_schema(responses={200: ModelSerializer, **problem_responses(400, 401, 403, 404, 422)})
     def patch(self, request, model_id):
         return self._update(request, partial=True)
 
+    @extend_schema(responses={204: None, **problem_responses(400, 401, 403, 404, 409)})
     def delete(self, request, model_id):
         try:
             with transaction.atomic():
@@ -164,7 +187,20 @@ VERSION_DATASET_USAGES = Prefetch(
 )
 
 
+@extend_schema(tags=["Versiones de modelos"], parameters=[MODEL_ID])
 class ModelVersionListView(ModelAPIView):
+    @extend_schema(
+        operation_id="models_versions_list",
+        parameters=[
+            *CURSOR_PARAMS,
+            OpenApiParameter("status", str, enum=ModelVersion.Status.values),
+            OpenApiParameter("status_id", OpenApiTypes.UUID),
+        ],
+        responses={
+            200: cursor_page("ModelVersionPage", ModelVersionSerializer),
+            **problem_responses(400, 401, 403, 404),
+        },
+    )
     def get(self, request, model_id):
         model = get_object_or_404(self.get_queryset(), pk=_parse_uuid(model_id))
         versions = model.versions.prefetch_related(VERSION_DATASET_USAGES)
@@ -193,6 +229,11 @@ class ModelVersionListView(ModelAPIView):
             {"items": ModelVersionSerializer(page, many=True).data, "next_cursor": next_cursor}
         )
 
+    @extend_schema(
+        description="Registra una versión con al menos un vínculo a un dataset de entrenamiento.",
+        request=ModelVersionWriteSerializer,
+        responses={201: ModelVersionSerializer, **problem_responses(400, 401, 403, 404, 409, 422)},
+    )
     def post(self, request, model_id):
         try:
             with transaction.atomic():
@@ -275,7 +316,9 @@ class ModelVersionListView(ModelAPIView):
         )
 
 
+@extend_schema(tags=["Versiones de modelos"], parameters=[MODEL_ID, MODEL_VERSION_ID])
 class ModelVersionDetailView(ModelAPIView):
+    @extend_schema(responses={200: ModelVersionSerializer, **problem_responses(400, 401, 403, 404)})
     def get(self, request, model_id, model_version_id):
         version = get_object_or_404(
             ModelVersion.objects.prefetch_related(VERSION_DATASET_USAGES),
@@ -284,6 +327,10 @@ class ModelVersionDetailView(ModelAPIView):
         )
         return Response(ModelVersionSerializer(version).data)
 
+    @extend_schema(
+        description="Elimina una versión sin vínculos. Si tiene vínculos, devuelve 409.",
+        responses={204: None, **problem_responses(400, 401, 403, 404, 409)},
+    )
     def delete(self, request, model_id, model_version_id):
         try:
             with transaction.atomic():
@@ -299,6 +346,17 @@ class ModelVersionDetailView(ModelAPIView):
 
 
 class DatasetLinkedModelListView(ModelAPIView):
+    @extend_schema(
+        tags=["Datasets"],
+        parameters=[
+            OpenApiParameter("dataset_id", OpenApiTypes.INT64, OpenApiParameter.PATH),
+            *CURSOR_PARAMS,
+        ],
+        responses={
+            200: cursor_page("DatasetLinkedModelPage", DatasetLinkedModelVersionSerializer),
+            **problem_responses(400, 401, 403, 404),
+        },
+    )
     def get(self, request, dataset_id):
         dataset = get_object_or_404(Dataset, pk=_parse_dataset_id(dataset_id))
         links = ModelVersionDatasetVersion.objects.filter(dataset_version__dataset=dataset)

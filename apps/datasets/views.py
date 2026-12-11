@@ -7,6 +7,7 @@ from django.db import IntegrityError, connection, transaction
 from django.db.models import Exists, Max, OuterRef, ProtectedError
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
+from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema, extend_schema_view
 from rest_framework import status
 from rest_framework.exceptions import NotFound, ParseError, ValidationError
 from rest_framework.filters import OrderingFilter, SearchFilter
@@ -18,6 +19,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.core.problems import ChecksumValidationError
+from apps.core.schema import CURSOR_PARAMS, DetailErrorSerializer, cursor_page, problem_responses
 from apps.ml_models.models import ModelVersionDatasetVersion
 from apps.users.authentication import PlatformJWTAuthentication, get_profile
 from apps.users.permissions import HasRolePermission, Operation, Resource
@@ -35,6 +37,12 @@ from .serializers import (
 )
 from .validators import available_version_label, validate_storage_uri
 
+DATASET_ID = OpenApiParameter("dataset_id", OpenApiTypes.INT64, OpenApiParameter.PATH)
+DATASET_VERSION_ID = OpenApiParameter(
+    "dataset_version_id", OpenApiTypes.UUID, OpenApiParameter.PATH
+)
+DATASET_WRITE_DEBUG = "Disponible únicamente con DEBUG activado y permiso de administración."
+
 
 class DatasetViewMixin:
     queryset = Dataset.objects.select_related("owner", "type_entry", "status_entry")
@@ -42,6 +50,24 @@ class DatasetViewMixin:
     permission_resource = Resource.DATASETS
 
 
+@extend_schema_view(
+    get=extend_schema(
+        tags=["Datasets"],
+        parameters=[
+            OpenApiParameter("type_id", OpenApiTypes.UUID),
+            OpenApiParameter("status_id", OpenApiTypes.UUID),
+            OpenApiParameter("type", str, enum=Dataset.DatasetType.values),
+            OpenApiParameter("status", str, enum=Dataset.Status.values),
+            OpenApiParameter("owner", OpenApiTypes.INT64),
+            OpenApiParameter("page_size", int, description="Tamaño de página entre 1 y 100."),
+        ],
+    ),
+    post=extend_schema(
+        tags=["Datasets"],
+        description=DATASET_WRITE_DEBUG,
+        responses={201: DatasetCreateSerializer, 404: DetailErrorSerializer},
+    ),
+)
 class DatasetListView(DatasetViewMixin, ListCreateAPIView):
     serializer_class = DatasetListSerializer
     pagination_class = DatasetPagination
@@ -95,6 +121,21 @@ class DatasetListView(DatasetViewMixin, ListCreateAPIView):
         return super().create(request, *args, **kwargs)
 
 
+@extend_schema(tags=["Datasets"])
+@extend_schema_view(
+    put=extend_schema(
+        description=DATASET_WRITE_DEBUG,
+        responses={200: DatasetUpdateSerializer, 404: DetailErrorSerializer},
+    ),
+    patch=extend_schema(
+        description=DATASET_WRITE_DEBUG,
+        responses={200: DatasetUpdateSerializer, 404: DetailErrorSerializer},
+    ),
+    delete=extend_schema(
+        description=DATASET_WRITE_DEBUG,
+        responses={204: None, 404: DetailErrorSerializer, 409: DetailErrorSerializer},
+    ),
+)
 class DatasetDetailView(DatasetViewMixin, RetrieveUpdateDestroyAPIView):
     serializer_class = DatasetDetailSerializer
 
@@ -166,6 +207,7 @@ def _is_version_label_conflict(error):
     return getattr(diagnostics, "constraint_name", None) == "dataset_version_label_unique"
 
 
+@extend_schema(tags=["Versiones de datasets"], parameters=[DATASET_ID])
 class DatasetVersionAPIView(DatasetVersionProblemMixin, APIView):
     authentication_classes = [PlatformJWTAuthentication]
     permission_classes = [IsAuthenticated, HasRolePermission]
@@ -185,6 +227,14 @@ class DatasetVersionAPIView(DatasetVersionProblemMixin, APIView):
 
 
 class DatasetVersionListView(DatasetVersionAPIView):
+    @extend_schema(
+        operation_id="datasets_versions_list",
+        parameters=CURSOR_PARAMS,
+        responses={
+            200: cursor_page("DatasetVersionPage", DatasetVersionSerializer),
+            **problem_responses(400, 401, 403, 404),
+        },
+    )
     def get(self, request, dataset_id):
         dataset = get_object_or_404(Dataset, pk=_parse_dataset_id(dataset_id))
         page, next_cursor = paginate_dataset_versions(
@@ -193,6 +243,13 @@ class DatasetVersionListView(DatasetVersionAPIView):
         items = DatasetVersionSerializer(page, many=True).data
         return Response({"items": items, "next_cursor": next_cursor})
 
+    @extend_schema(
+        request=DatasetVersionCreateSerializer,
+        responses={
+            201: DatasetVersionSerializer,
+            **problem_responses(400, 401, 403, 404, 409, 422),
+        },
+    )
     def post(self, request, dataset_id):
         # Active profile and role were already checked by HasRolePermission.
         profile = get_profile(request.user)
@@ -260,6 +317,10 @@ class DatasetVersionListView(DatasetVersionAPIView):
 class DatasetVersionDetailView(DatasetVersionAPIView):
     problem_conflict_title = None
 
+    @extend_schema(
+        parameters=[DATASET_VERSION_ID],
+        responses={200: DatasetVersionSerializer, **problem_responses(400, 401, 403, 404)},
+    )
     def get(self, request, dataset_id, dataset_version_id):
         version = get_object_or_404(
             self.version_queryset(),
@@ -268,6 +329,11 @@ class DatasetVersionDetailView(DatasetVersionAPIView):
         )
         return Response(DatasetVersionSerializer(version).data)
 
+    @extend_schema(
+        parameters=[DATASET_VERSION_ID],
+        description="Elimina una versión sin vínculos. Si tiene vínculos, devuelve 409.",
+        responses={204: None, **problem_responses(400, 401, 403, 404, 409)},
+    )
     def delete(self, request, dataset_id, dataset_version_id):
         try:
             with transaction.atomic():

@@ -130,6 +130,21 @@ docker compose exec backend python manage.py seed_data
 
 Detalle de los datos incluidos, verificación y cómo agregar entidades: [docs/SEED_DATA.md](docs/seed_data.md).
 
+## Swagger UI y OpenAPI
+
+- Swagger UI está en `/api/v1/docs/`.
+- El esquema OpenAPI está en `/api/v1/schema/`. Usa `?format=json` para descargarlo en JSON.
+
+Para probar una operación protegida desde Swagger UI, ejecuta primero `GET /api/v1/auth/csrf/`.
+Luego ejecuta `POST /api/v1/auth/login/` con tus credenciales y el valor de `csrf_token` en la
+cabecera `X-XSRF-TOKEN`. Pulsa **Authorize** y pega el campo `access`. El navegador administra
+la cookie HttpOnly de renovación. Si el token CSRF cambia tras iniciar sesión, vuelve a solicitarlo
+antes de renovar o cerrar sesión.
+
+Swagger UI usa archivos estáticos locales. Con `DEBUG=False`, ejecuta
+`python manage.py collectstatic --noinput` y sirve `STATIC_ROOT` mediante el servidor de archivos
+estáticos del despliegue. Las operaciones de la API aplican los permisos de cada perfil.
+
 ## Endpoints de estado
 
 ### Estado de la aplicación

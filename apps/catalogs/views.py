@@ -2,6 +2,7 @@ from uuid import UUID
 
 from django.db import IntegrityError, transaction
 from django.shortcuts import get_object_or_404
+from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema, inline_serializer
 from rest_framework.exceptions import APIException, ParseError
 from rest_framework.generics import GenericAPIView
 from rest_framework.parsers import JSONParser
@@ -10,6 +11,7 @@ from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 
 from apps.core.problems import ProblemDetailsMixin
+from apps.core.schema import problem_responses
 from apps.ml_models.catalog_defaults import LEGACY_MODEL_TYPE_IDS
 from apps.users.permissions import HasRolePermission, Resource
 
@@ -30,6 +32,12 @@ class CatalogNameConflict(APIException):
     default_detail = "Ya existe una etiqueta con ese nombre en esta categoría."
 
 
+@extend_schema(
+    tags=["Catálogos"],
+    parameters=[
+        OpenApiParameter("category", str, OpenApiParameter.PATH, enum=sorted(SELECTOR_CATEGORIES))
+    ],
+)
 class CatalogEntryListView(ProblemDetailsMixin, GenericAPIView):
     permission_classes = [IsAuthenticated, HasRolePermission]
     permission_resource = Resource.CATALOGS
@@ -38,6 +46,18 @@ class CatalogEntryListView(ProblemDetailsMixin, GenericAPIView):
     renderer_classes = [JSONRenderer]
     queryset = CatalogEntry.objects.all()
 
+    @extend_schema(
+        parameters=[
+            OpenApiParameter("include_inactive", bool),
+            OpenApiParameter("type_id", OpenApiTypes.UUID, description="Solo para model_subtype."),
+        ],
+        responses={
+            200: inline_serializer(
+                "CatalogEntryList", {"items": CatalogEntrySerializer(many=True)}
+            ),
+            **problem_responses(400, 401, 403, 404),
+        },
+    )
     def get(self, request, category):
         if category not in SELECTOR_CATEGORIES:
             raise ParseError("La categoría de catálogo no está disponible.")
@@ -77,6 +97,10 @@ class CatalogEntryListView(ProblemDetailsMixin, GenericAPIView):
         entries = queryset.order_by("sort_order", "name", "id")
         return Response({"items": CatalogEntrySerializer(entries, many=True).data})
 
+    @extend_schema(
+        request=QuickCatalogEntrySerializer,
+        responses={201: CatalogEntrySerializer, **problem_responses(400, 401, 403, 409, 422)},
+    )
     def post(self, request, category):
         if category not in SELECTOR_CATEGORIES:
             raise ParseError("La categoría de catálogo no está disponible.")

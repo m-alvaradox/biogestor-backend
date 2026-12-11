@@ -2,6 +2,7 @@ from datetime import UTC
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils import timezone
+from drf_spectacular.utils import OpenApiTypes, extend_schema_field
 from rest_framework import serializers
 
 from apps.catalogs.defaults import DATASET_LABEL_CODES, dataset_label_id
@@ -319,6 +320,7 @@ class DatasetVersionSerializer(serializers.ModelSerializer):
             "has_links",
         ]
 
+    @extend_schema_field(OpenApiTypes.DATETIME)
     def get_created_at(self, version):
         created_at = version.created_at.astimezone(UTC)
         return created_at.isoformat(timespec="milliseconds").replace("+00:00", "Z")

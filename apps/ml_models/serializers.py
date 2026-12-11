@@ -2,6 +2,7 @@ from datetime import UTC
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import RegexValidator
+from drf_spectacular.utils import OpenApiTypes, extend_schema_field
 from rest_framework import serializers
 
 from apps.catalogs.models import CatalogEntry
@@ -224,6 +225,7 @@ class ModelSerializer(serializers.ModelSerializer):
             "created_at",
         )
 
+    @extend_schema_field(OpenApiTypes.DATETIME)
     def get_created_at(self, model):
         created_at = model.created_at.astimezone(UTC)
         return created_at.isoformat(timespec="milliseconds").replace("+00:00", "Z")

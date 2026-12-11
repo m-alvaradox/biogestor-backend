@@ -39,6 +39,8 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     "rest_framework",
     "rest_framework_simplejwt.token_blacklist",
+    "drf_spectacular",
+    "drf_spectacular_sidecar",
     "apps.core.apps.CoreConfig",
     "apps.catalogs.apps.CatalogsConfig",
     "apps.users.apps.UsersConfig",
@@ -130,6 +132,7 @@ BIOGESTOR_PROBLEM_TYPE_BASE_URL = os.getenv(
 # Las vistas DRF requieren autenticación de manera predeterminada.
 # Los endpoints públicos deberán declararse explícitamente.
 REST_FRAMEWORK = {
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "apps.users.authentication.PlatformJWTAuthentication",
     ],
@@ -140,6 +143,33 @@ REST_FRAMEWORK = {
         "login": "5/min",
     },
     "NUM_PROXIES": 0,
+}
+
+SPECTACULAR_SETTINGS = {
+    "TITLE": "BioGestor API",
+    "DESCRIPTION": (
+        "API de BioGestor. Las operaciones protegidas requieren un JWT de acceso y "
+        "los permisos del perfil. Consulta Autenticación para obtener un token."
+    ),
+    "VERSION": "1.0.0",
+    "COMPONENT_SPLIT_REQUEST": True,
+    "SERVE_INCLUDE_SCHEMA": False,
+    "SERVE_AUTHENTICATION": [],
+    "SERVE_PERMISSIONS": ["rest_framework.permissions.AllowAny"],
+    "SWAGGER_UI_DIST": "SIDECAR",
+    "SWAGGER_UI_FAVICON_HREF": "SIDECAR",
+    "SWAGGER_UI_SETTINGS": {"persistAuthorization": False, "validatorUrl": None},
+    "SCHEMA_PATH_PREFIX": r"/api/v1",
+    "ENUM_NAME_OVERRIDES": {
+        "DatasetTypeEnum": "apps.datasets.models.Dataset.DatasetType",
+        "DatasetStatusEnum": "apps.datasets.models.Dataset.Status",
+        "LegacyModelTypeEnum": "apps.ml_models.models.ModelType",
+        "ModelVersionStatusEnum": "apps.ml_models.models.ModelVersionStatus",
+    },
+    "POSTPROCESSING_HOOKS": [
+        "drf_spectacular.hooks.postprocess_schema_enums",
+        "apps.core.schema.document_health_endpoints",
+    ],
 }
 
 # Autenticación JWT (S2-06 / S2-07).

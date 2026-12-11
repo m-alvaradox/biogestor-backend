@@ -23,10 +23,10 @@ class CatalogEntrySerializer(serializers.ModelSerializer):
             "legacy_code",
         )
 
-    def get_legacy_code(self, entry):
+    def get_legacy_code(self, entry) -> str | None:
         return DATASET_LABEL_CODES.get(entry.pk)
 
-    def get_is_active(self, entry):
+    def get_is_active(self, entry) -> bool:
         return (
             entry.is_active
             and entry.pk not in LEGACY_MODEL_TYPE_IDS
