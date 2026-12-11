@@ -210,7 +210,12 @@ class CatalogEntryMigrationTests(TransactionTestCase):
     migrate_from = ("catalogs", "0001_initial")
     migrate_to = ("catalogs", "0003_catalog_hierarchy_trigger")
 
+    def restore_latest_migrations(self):
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())
+
     def test_migration_creates_stable_model_types_and_hierarchy(self):
+        self.addCleanup(self.restore_latest_migrations)
         executor = MigrationExecutor(connection)
         executor.migrate([self.migrate_from])
         old_apps = executor.loader.project_state([self.migrate_from]).apps

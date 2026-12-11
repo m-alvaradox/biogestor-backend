@@ -2,10 +2,8 @@ from datetime import date
 from uuid import NAMESPACE_URL, uuid5
 
 from django.contrib.auth import get_user_model
-from django.core.management import call_command
 from django.db import IntegrityError, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
-from django.db.migrations.recorder import MigrationRecorder
 from django.test import TransactionTestCase, override_settings, tag
 from rest_framework.test import APIClient
 
@@ -31,16 +29,7 @@ def migrate_to_latest():
                 "sort_order": index * 10,
             },
         )
-    call_command("migrate", "ml_models", "0006_optional_modelversion_checksum", verbosity=0)
-    recorder = MigrationRecorder(connection)
-    for migration_name in (
-        "0007_model_catalog_fields",
-        "0008_populate_model_type",
-        "0009_model_catalog_constraints",
-        "0010_nullable_legacy_model_type",
-    ):
-        recorder.record_unapplied("ml_models", migration_name)
-    call_command("migrate", verbosity=0)
+    executor.migrate(executor.loader.graph.leaf_nodes())
 
 
 def restore_latest_migrations_after_test(test_case):
