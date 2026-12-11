@@ -1,9 +1,11 @@
 from datetime import UTC
+from uuid import NAMESPACE_URL, uuid5
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import RegexValidator
 from rest_framework import serializers
 
+from apps.catalogs.models import CatalogEntry
 from apps.datasets.validators import (
     validate_checksum,
     validate_storage_uri,
@@ -18,6 +20,11 @@ from .models import (
     ModelVersion,
     ModelVersionDatasetVersion,
 )
+
+MODEL_TYPE_CODES = {
+    uuid5(NAMESPACE_URL, f"biogestor:model_type:{code}"): code
+    for code in ("classification", "regression", "detection", "segmentation", "tracking")
+}
 
 
 class JsonTextField(serializers.CharField):
@@ -55,7 +62,9 @@ class ModelWriteSerializer(serializers.Serializer):
         trim_whitespace=False,
         validators=[RegexValidator(SHORT_TEXT_PATTERN, "Quita los espacios en los extremos.")],
     )
-    type = serializers.ChoiceField(choices=Model.Type.choices)
+    type = serializers.ChoiceField(choices=Model.Type.choices, required=False)
+    type_id = serializers.UUIDField(required=False)
+    subtype_id = serializers.UUIDField(required=False, allow_null=True)
     category = serializers.ChoiceField(
         choices=Model.Category.choices, default=None, allow_null=True
     )
@@ -86,6 +95,115 @@ class ModelWriteSerializer(serializers.Serializer):
                 raise serializers.ValidationError("El perfil indicado debe existir y estar activo.")
         return value
 
+    def validate(self, attrs):
+        type_was_provided = "type" in attrs or "type_id" in attrs
+        subtype_was_provided = "subtype_id" in attrs
+
+        type_entry = None
+        if "type_id" in attrs:
+            type_entry = CatalogEntry.objects.filter(
+                pk=attrs["type_id"],
+                category=CatalogEntry.Category.MODEL_TYPE,
+            ).first()
+            if type_entry is None:
+                raise serializers.ValidationError(
+                    {"type_id": ["Debe pertenecer al catálogo model_type."]}
+                )
+        elif "type" in attrs:
+            type_id = uuid5(NAMESPACE_URL, f"biogestor:model_type:{attrs['type']}")
+            type_entry = CatalogEntry.objects.filter(
+                pk=type_id,
+                category=CatalogEntry.Category.MODEL_TYPE,
+            ).first()
+            if type_entry is None:
+                raise serializers.ValidationError(
+                    {"type": ["El tipo no existe en el catálogo model_type."]}
+                )
+
+        if "type" in attrs and "type_id" in attrs:
+            legacy_type_id = uuid5(
+                NAMESPACE_URL,
+                f"biogestor:model_type:{attrs['type']}",
+            )
+            if legacy_type_id != attrs["type_id"]:
+                raise serializers.ValidationError(
+                    {"type_id": ["No corresponde al type indicado."]}
+                )
+
+        if type_entry is not None:
+            type_code = MODEL_TYPE_CODES.get(type_entry.pk)
+            if type_code is None:
+                raise serializers.ValidationError(
+                    {"type_id": ["El tipo no corresponde a un tipo de modelo admitido."]}
+                )
+            if (
+                not type_entry.is_active
+                and (self.instance is None or self.instance.type_entry_id != type_entry.pk)
+            ):
+                raise serializers.ValidationError(
+                    {"type_id": ["El tipo seleccionado está inactivo."]}
+                )
+            attrs["type_entry_id"] = type_entry.pk
+            attrs["type"] = type_code
+
+        if not type_was_provided and (self.instance is None or not self.partial):
+            raise serializers.ValidationError(
+                {"type_id": ["Indica type_id o type."]}
+            )
+
+        subtype_entry = None
+        if subtype_was_provided and attrs["subtype_id"] is not None:
+            subtype_entry = CatalogEntry.objects.filter(
+                pk=attrs["subtype_id"],
+                category=CatalogEntry.Category.MODEL_SUBTYPE,
+            ).first()
+            if subtype_entry is None:
+                raise serializers.ValidationError(
+                    {"subtype_id": ["Debe pertenecer al catálogo model_subtype."]}
+                )
+            effective_type_id = (
+                type_entry.pk if type_entry is not None else self.instance.type_entry_id
+            )
+            if subtype_entry.parent_id != effective_type_id:
+                raise serializers.ValidationError(
+                    {"subtype_id": ["El subtipo no pertenece al tipo seleccionado."]}
+                )
+            if (
+                not subtype_entry.is_active
+                and (
+                    self.instance is None
+                    or self.instance.subtype_entry_id != subtype_entry.pk
+                )
+            ):
+                raise serializers.ValidationError(
+                    {"subtype_id": ["El subtipo seleccionado está inactivo."]}
+                )
+            attrs["subtype_entry_id"] = subtype_entry.pk
+        elif subtype_was_provided:
+            attrs["subtype_entry_id"] = None
+
+        if (
+            type_entry is not None
+            and self.instance is not None
+            and self.instance.type_entry_id != type_entry.pk
+            and not subtype_was_provided
+            and self.instance.subtype_entry_id
+        ):
+            subtype = self.instance.subtype_entry
+            if subtype.parent_id != type_entry.pk:
+                raise serializers.ValidationError(
+                    {
+                        "subtype_id": [
+                            "El subtipo vigente no pertenece al nuevo tipo; "
+                            "reemplázalo o envía null."
+                        ]
+                    }
+                )
+
+        attrs.pop("type_id", None)
+        attrs.pop("subtype_id", None)
+        return attrs
+
     def create(self, validated_data):
         return Model.objects.create(**validated_data)
 
@@ -99,11 +217,24 @@ class ModelWriteSerializer(serializers.Serializer):
 
 class ModelSerializer(serializers.ModelSerializer):
     owner_id = serializers.IntegerField(read_only=True)
+    type_id = serializers.UUIDField(source="type_entry_id", read_only=True)
+    subtype_id = serializers.UUIDField(source="subtype_entry_id", read_only=True)
     created_at = serializers.SerializerMethodField()
 
     class Meta:
         model = Model
-        fields = ("id", "slug", "name", "type", "category", "description", "owner_id", "created_at")
+        fields = (
+            "id",
+            "slug",
+            "name",
+            "type",
+            "type_id",
+            "subtype_id",
+            "category",
+            "description",
+            "owner_id",
+            "created_at",
+        )
 
     def get_created_at(self, model):
         created_at = model.created_at.astimezone(UTC)

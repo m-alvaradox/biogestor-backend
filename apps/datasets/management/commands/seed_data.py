@@ -12,6 +12,7 @@ No incluye contraseñas, tokens ni credenciales.
 
 import hashlib
 from datetime import date, datetime, timezone
+from uuid import NAMESPACE_URL, uuid5
 
 from django.apps import apps
 from django.conf import settings
@@ -24,6 +25,7 @@ from apps.users.models import User
 # Nombres de clase esperados por entidad (app, [candidatos])
 
 MODEL_CANDIDATES = {
+    "catalog_entry": ("catalogs", ["CatalogEntry"]),
     "dataset_version": ("datasets", ["DatasetVersion"]),
     "ml_model": ("ml_models", ["MLModel", "Model"]),
     "model_version": ("ml_models", ["ModelVersion"]),
@@ -415,11 +417,36 @@ def seed_ml_models():
     ml_model = get_model_or_none("ml_model")
     if ml_model is None:
         return None
+    catalog_entry = get_model_or_none("catalog_entry")
+    if catalog_entry is None:
+        return None
+    model_types = (
+        ("classification", "Classification", 10),
+        ("regression", "Regression", 20),
+        ("detection", "Detection", 30),
+        ("segmentation", "Segmentation", 40),
+        ("tracking", "Tracking", 50),
+    )
+    for code, name, sort_order in model_types:
+        catalog_entry.objects.update_or_create(
+            id=uuid5(NAMESPACE_URL, f"biogestor:model_type:{code}"),
+            defaults={
+                "category": "model_type",
+                "name": name,
+                "parent_id": None,
+                "is_active": True,
+                "sort_order": sort_order,
+            },
+        )
     created_count = 0
     for data in ML_MODELS:
         data = dict(data)
         slug = data.pop("slug")
         data["owner"] = user(data.pop("owner_email"))
+        data["type_entry_id"] = uuid5(
+            NAMESPACE_URL,
+            f"biogestor:model_type:{data['type']}",
+        )
         _, created = ml_model.objects.update_or_create(slug=slug, defaults=data)
         created_count += created
     return created_count, len(ML_MODELS)

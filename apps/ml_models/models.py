@@ -6,6 +6,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator, RegexValidator
 from django.db import models
 
+from apps.catalogs.models import CatalogEntry
 from apps.datasets.validators import (
     VERSION_LABEL_PATTERN,
     validate_checksum,
@@ -53,6 +54,20 @@ class Model(models.Model):
     slug = models.CharField(max_length=80, validators=[RegexValidator(SLUG_PATTERN)])
     name = models.CharField(max_length=160, validators=[RegexValidator(SHORT_TEXT_PATTERN)])
     type = models.CharField(max_length=20, choices=Type.choices)
+    type_entry = models.ForeignKey(
+        CatalogEntry,
+        db_column="type_id",
+        on_delete=models.PROTECT,
+        related_name="type_models",
+    )
+    subtype_entry = models.ForeignKey(
+        CatalogEntry,
+        db_column="subtype_id",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="subtype_models",
+    )
     description = models.CharField(max_length=2000, null=True, blank=True)
     owner = models.ForeignKey(
         "users.User",
@@ -91,6 +106,19 @@ class Model(models.Model):
 
     def __str__(self):
         return self.name
+
+    def clean(self):
+        super().clean()
+        errors = {}
+        if self.type_entry_id and self.type_entry.category != CatalogEntry.Category.MODEL_TYPE:
+            errors["type_entry"] = "El tipo debe pertenecer al catálogo model_type."
+        if self.subtype_entry_id:
+            if self.subtype_entry.category != CatalogEntry.Category.MODEL_SUBTYPE:
+                errors["subtype_entry"] = "El subtipo debe pertenecer al catálogo model_subtype."
+            elif self.type_entry_id and self.subtype_entry.parent_id != self.type_entry_id:
+                errors["subtype_entry"] = "El subtipo debe pertenecer al tipo seleccionado."
+        if errors:
+            raise ValidationError(errors)
 
 
 class ModelVersion(models.Model):

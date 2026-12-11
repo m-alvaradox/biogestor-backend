@@ -1,4 +1,5 @@
 from datetime import date
+from uuid import NAMESPACE_URL, uuid5
 
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, connection, transaction
@@ -8,6 +9,40 @@ from rest_framework.test import APIClient
 
 from apps.datasets.serializers import DatasetUpdateSerializer
 from apps.users.models import User
+
+
+def migrate_to_latest(executor):
+    catalog_entry_model = executor.loader.project_state(
+        [("catalogs", "0003_catalog_hierarchy_trigger")]
+    ).apps.get_model("catalogs", "CatalogEntry")
+    for index, name in enumerate(
+        ("Classification", "Regression", "Detection", "Segmentation", "Tracking"),
+        start=1,
+    ):
+        code = name.lower()
+        catalog_entry_model.objects.update_or_create(
+            id=uuid5(NAMESPACE_URL, f"biogestor:model_type:{code}"),
+            defaults={
+                "category": "model_type",
+                "name": name,
+                "sort_order": index * 10,
+            },
+        )
+    executor.migrate(
+        [
+            ("catalogs", "0003_catalog_hierarchy_trigger"),
+            ("datasets", "0014_optional_datasetversion_checksum"),
+            ("ml_models", "0006_optional_modelversion_checksum"),
+        ]
+    )
+    executor = MigrationExecutor(connection)
+    executor.migrate(
+        [
+            ("catalogs", "0003_catalog_hierarchy_trigger"),
+            ("datasets", "0014_optional_datasetversion_checksum"),
+            ("ml_models", "0009_model_catalog_constraints"),
+        ]
+    )
 
 
 class DatasetHistoricalMetadataMigrationTests(TransactionTestCase):
@@ -68,7 +103,7 @@ class DatasetHistoricalMetadataMigrationTests(TransactionTestCase):
 
     def tearDown(self):
         executor = MigrationExecutor(connection)
-        executor.migrate(executor.loader.graph.leaf_nodes())
+        migrate_to_latest(executor)
         super().tearDown()
 
     def test_migrates_empty_and_varied_historical_metadata(self):
@@ -160,7 +195,7 @@ class DatasetMetadataRepairMigrationTests(TransactionTestCase):
 
     def tearDown(self):
         executor = MigrationExecutor(connection)
-        executor.migrate(executor.loader.graph.leaf_nodes())
+        migrate_to_latest(executor)
         super().tearDown()
 
     def test_repairs_invalid_keys_without_losing_values_or_types(self):
@@ -236,7 +271,7 @@ class DatasetStorageUriMigrationTests(TransactionTestCase):
 
     def tearDown(self):
         executor = MigrationExecutor(connection)
-        executor.migrate(executor.loader.graph.leaf_nodes())
+        migrate_to_latest(executor)
         super().tearDown()
 
     def test_copies_references_and_preserves_adp_01_and_adp_02_data(self):
@@ -314,7 +349,7 @@ class DatasetS3UriLengthMigrationTests(TransactionTestCase):
 
     def tearDown(self):
         executor = MigrationExecutor(connection)
-        executor.migrate(executor.loader.graph.leaf_nodes())
+        migrate_to_latest(executor)
         super().tearDown()
 
     def test_patch_omitting_reference_preserves_historical_values(self):
@@ -396,7 +431,7 @@ class DatasetVersionLabelMigrationTests(TransactionTestCase):
 
     def tearDown(self):
         executor = MigrationExecutor(connection)
-        executor.migrate(executor.loader.graph.leaf_nodes())
+        migrate_to_latest(executor)
         super().tearDown()
 
     def test_migrates_labels_and_preserves_version_data(self):
@@ -534,7 +569,7 @@ class ModelVersionLabelMigrationTests(TransactionTestCase):
 
     def tearDown(self):
         executor = MigrationExecutor(connection)
-        executor.migrate(executor.loader.graph.leaf_nodes())
+        migrate_to_latest(executor)
         super().tearDown()
 
     def test_migrates_labels_and_preserves_links_and_data(self):
@@ -621,7 +656,7 @@ class DatasetVersionChecksumMigrationTests(TransactionTestCase):
 
     def tearDown(self):
         executor = MigrationExecutor(connection)
-        executor.migrate(executor.loader.graph.leaf_nodes())
+        migrate_to_latest(executor)
         super().tearDown()
 
     def test_preserves_checksum_and_allows_null_but_rejects_invalid_value(self):
@@ -692,7 +727,7 @@ class ModelVersionChecksumMigrationTests(TransactionTestCase):
 
     def tearDown(self):
         executor = MigrationExecutor(connection)
-        executor.migrate(executor.loader.graph.leaf_nodes())
+        migrate_to_latest(executor)
         super().tearDown()
 
     def test_preserves_checksum_and_allows_null_but_rejects_invalid_value(self):
@@ -716,3 +751,108 @@ class ModelVersionChecksumMigrationTests(TransactionTestCase):
 
         with self.assertRaises(IntegrityError), transaction.atomic():
             ModelVersion.objects.filter(pk=version.pk).update(checksum="A" * 64)
+
+
+class ModelCatalogMigrationTests(TransactionTestCase):
+    migrate_from = ("ml_models", "0006_optional_modelversion_checksum")
+    migrate_to = ("ml_models", "0009_model_catalog_constraints")
+
+    def setUp(self):
+        super().setUp()
+        executor = MigrationExecutor(connection)
+        migrate_from = [
+            ("catalogs", "0003_catalog_hierarchy_trigger"),
+            ("datasets", "0003_datasetversion"),
+            self.migrate_from,
+        ]
+        executor.migrate(migrate_from)
+        old_apps = executor.loader.project_state(migrate_from).apps
+        CatalogEntry = old_apps.get_model("catalogs", "CatalogEntry")
+        Model = old_apps.get_model("ml_models", "Model")
+        ModelVersion = old_apps.get_model("ml_models", "ModelVersion")
+        Dataset = old_apps.get_model("datasets", "Dataset")
+        DatasetVersion = old_apps.get_model("datasets", "DatasetVersion")
+        User = old_apps.get_model("users", "User")
+
+        for index, name in enumerate(
+            ("Classification", "Regression", "Detection", "Segmentation", "Tracking"),
+            start=1,
+        ):
+            code = name.lower()
+            CatalogEntry.objects.update_or_create(
+                id=uuid5(NAMESPACE_URL, f"biogestor:model_type:{code}"),
+                defaults={
+                    "category": "model_type",
+                    "name": name,
+                    "sort_order": index * 10,
+                },
+            )
+
+        author = User.objects.create(name="Autor", email="catalog-migration@example.com")
+        dataset = Dataset.objects.create(name="Dataset", type="audio")
+        snapshot = DatasetVersion.objects.create(
+            dataset=dataset,
+            version_number=1,
+            storage_uri="https://example.org/dataset/v1",
+            checksum="a" * 64,
+            created_by=author,
+        )
+        self.model_ids = {}
+        for code in ("classification", "regression", "detection", "segmentation", "tracking"):
+            model = Model.objects.create(
+                slug=f"model-{code}",
+                name=f"Model {code}",
+                type=code,
+                category="statistical",
+                owner=None,
+            )
+            with transaction.atomic():
+                version = ModelVersion.objects.create(
+                    model=model,
+                    version_number=1,
+                    version_label=f"{code}-v1",
+                    artifact_uri=f"https://example.org/model/{code}",
+                    checksum="b" * 64,
+                    created_by=author,
+                )
+                old_apps.get_model("ml_models", "ModelVersionDatasetVersion").objects.create(
+                    model_version=version,
+                    dataset_version=snapshot,
+                    usage_type="training",
+                )
+            self.model_ids[code] = model.pk
+
+        executor = MigrationExecutor(connection)
+        executor.migrate([self.migrate_to])
+        self.apps = executor.loader.project_state([self.migrate_to]).apps
+
+    def tearDown(self):
+        executor = MigrationExecutor(connection)
+        migrate_to_latest(executor)
+        super().tearDown()
+
+    def test_migrates_types_and_preserves_historical_data(self):
+        Model = self.apps.get_model("ml_models", "Model")
+        ModelVersion = self.apps.get_model("ml_models", "ModelVersion")
+        ModelVersionDatasetVersion = self.apps.get_model(
+            "ml_models", "ModelVersionDatasetVersion"
+        )
+
+        for code, model_id in self.model_ids.items():
+            model = Model.objects.get(pk=model_id)
+            expected_id = uuid5(NAMESPACE_URL, f"biogestor:model_type:{code}")
+            self.assertEqual(model.type_entry_id, expected_id)
+            self.assertIsNone(model.subtype_entry_id)
+            self.assertEqual(model.type, code)
+            self.assertEqual(model.category, "statistical")
+            self.assertIsNone(model.owner_id)
+            self.assertEqual(model.slug, f"model-{code}")
+
+        self.assertEqual(
+            ModelVersionDatasetVersion.objects.filter(
+                model_version__model_id__in=self.model_ids.values(),
+                usage_type="training",
+            ).count(),
+            5,
+        )
+        self.assertEqual(ModelVersion.objects.count(), 5)

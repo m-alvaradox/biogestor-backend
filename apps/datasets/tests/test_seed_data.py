@@ -38,6 +38,14 @@ class SeedDataTests(TestCase):
                 self.assertEqual(version.version_label, f"v{version.version_number}")
                 self.assertIsNotNone(version.checksum)
 
+    def test_seeded_models_have_catalog_types(self):
+        run_seed()
+
+        model = apps.get_model("ml_models", "Model").objects.get(slug="aquavoice")
+        self.assertEqual(model.type, "classification")
+        self.assertEqual(model.type_entry.category, "model_type")
+        self.assertIsNone(model.subtype_entry)
+
     def test_creates_datasets_with_historical_metadata(self):
         run_seed()
 
