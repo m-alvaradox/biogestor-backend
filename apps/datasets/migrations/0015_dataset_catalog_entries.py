@@ -1,24 +1,5 @@
-from uuid import NAMESPACE_URL, uuid5
-
 import django.db.models.deletion
 from django.db import migrations, models
-
-
-def backfill_labels(apps, schema_editor):
-    database = schema_editor.connection.alias
-    datasets = apps.get_model("datasets", "Dataset").objects.using(database)
-    entries = apps.get_model("catalogs", "CatalogEntry").objects.using(database)
-    for field, codes in (
-        ("type", ("audio", "image", "video", "csv", "text", "other")),
-        ("status", ("active", "processing", "archived", "error")),
-    ):
-        for code in codes:
-            identifier = uuid5(NAMESPACE_URL, f"biogestor:dataset_{field}:{code}")
-            pending = datasets.filter(**{field: code})
-            if pending.exists():
-                if not entries.filter(pk=identifier, category=f"dataset_{field}").exists():
-                    raise RuntimeError(f"Falta la etiqueta histórica dataset_{field}:{code}.")
-                pending.update(**{f"{field}_entry_id": identifier})
 
 
 class Migration(migrations.Migration):
@@ -91,5 +72,4 @@ class Migration(migrations.Migration):
                 name="dataset_type_or_catalog_required",
             ),
         ),
-        migrations.RunPython(backfill_labels, migrations.RunPython.noop),
     ]

@@ -362,6 +362,10 @@ class DatasetS3UriLengthMigrationTests(TransactionTestCase):
             format="json",
         )
         self.assertEqual(response.status_code, 200, response.content.decode())
+        self.assertEqual(response.json()["type_id"], str(dataset_label_id("dataset_type", "other")))
+        self.assertEqual(
+            response.json()["status_id"], str(dataset_label_id("dataset_status", "active"))
+        )
 
         dataset.refresh_from_db()
         self.assertEqual(dataset.name, "Nombre actualizado")
