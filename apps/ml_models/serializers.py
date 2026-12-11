@@ -6,6 +6,7 @@ from django.core.validators import RegexValidator
 from rest_framework import serializers
 
 from apps.catalogs.models import CatalogEntry
+from apps.core.serializers import JsonTextField
 from apps.datasets.validators import (
     validate_checksum,
     validate_storage_uri,
@@ -27,19 +28,6 @@ MODEL_TYPE_CODES = {
     uuid5(NAMESPACE_URL, f"biogestor:model_type:{code}"): code
     for code in ("classification", "regression", "detection", "segmentation", "tracking")
 }
-
-
-class JsonTextField(serializers.CharField):
-    def to_internal_value(self, data):
-        if data is None and self.allow_null:
-            return None
-        if not isinstance(data, str) or "\0" in data:
-            self.fail("invalid")
-        try:
-            data.encode("utf-8")
-        except UnicodeEncodeError:
-            self.fail("invalid")
-        return super().to_internal_value(data)
 
 
 class ProfileIdField(serializers.IntegerField):
@@ -332,7 +320,9 @@ class ModelVersionWriteSerializer(serializers.Serializer):
     status_id = serializers.UUIDField(
         required=False, default=MODEL_STATUS_IDS[ModelVersion.Status.EXPERIMENTAL]
     )
-    artifact_uri = JsonTextField(max_length=2048, trim_whitespace=False)
+    artifact_uri = JsonTextField(
+        max_length=2048, trim_whitespace=False, validators=[validate_storage_uri]
+    )
     checksum = JsonTextField(
         required=False,
         allow_null=True,

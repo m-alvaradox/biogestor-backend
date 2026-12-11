@@ -4,6 +4,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils import timezone
 from rest_framework import serializers
 
+from apps.core.serializers import JsonTextField
 from apps.users.models import User
 from apps.users.serializers import UserSummarySerializer
 
@@ -118,9 +119,13 @@ class DatasetCreateSerializer(serializers.ModelSerializer):
             if self.instance is not None:
                 duplicates = duplicates.exclude(pk=self.instance.pk)
             if duplicates.exists():
-                raise serializers.ValidationError(
-                    {"storage": {"s3_uri": ["Ya existe un dataset con esta referencia de S3."]}}
+                message = ["Ya existe un dataset con esta referencia de S3."]
+                errors = (
+                    {"storage_uri": message}
+                    if storage_uri_present
+                    else {"storage": {"s3_uri": message}}
                 )
+                raise serializers.ValidationError(errors)
 
         return attrs
 
@@ -181,14 +186,16 @@ class DatasetVersionCreateSerializer(serializers.Serializer):
         min_value=1,
         max_value=2_147_483_647,
     )
-    version_label = serializers.CharField(
+    version_label = JsonTextField(
         required=False,
         max_length=100,
         trim_whitespace=True,
         validators=[validate_version_label],
     )
-    storage_uri = serializers.CharField(max_length=2048, trim_whitespace=False)
-    checksum = serializers.CharField(
+    storage_uri = JsonTextField(
+        max_length=2048, trim_whitespace=False, validators=[validate_storage_uri]
+    )
+    checksum = JsonTextField(
         required=False,
         allow_null=True,
         trim_whitespace=False,
@@ -202,9 +209,6 @@ class DatasetVersionCreateSerializer(serializers.Serializer):
 
         unknown_fields = sorted(data.keys() - self.fields.keys())
         errors = {field: ["Campo no admitido."] for field in unknown_fields}
-        for field in ("storage_uri", "checksum", "version_label"):
-            if field in data and data[field] is not None and not isinstance(data[field], str):
-                errors[field] = ["Se requiere una cadena de texto."]
         if "version_number" in data and type(data["version_number"]) not in (int, float):
             errors["version_number"] = ["Se requiere un entero JSON."]
         if errors:

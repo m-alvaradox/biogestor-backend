@@ -189,7 +189,7 @@ class DatasetVersionListView(DatasetVersionAPIView):
                 dataset = get_object_or_404(Dataset.objects.select_for_update(), pk=parent_id)
                 serializer.is_valid()
                 if "checksum" in serializer.errors:
-                    raise ChecksumValidationError({"checksum": serializer.errors["checksum"]})
+                    raise ChecksumValidationError(serializer.errors)
                 serializer.is_valid(raise_exception=True)
                 values = dict(serializer.validated_data)
                 if "version_number" not in values:

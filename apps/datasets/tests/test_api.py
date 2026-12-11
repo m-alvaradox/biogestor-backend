@@ -487,6 +487,16 @@ class DatasetListEndpointTests(AuthenticatedAPITestCase):
         )
 
         self.assertEqual(response.status_code, 400)
+        self.assertIn("s3_uri", response.json()["storage"])
+        self.assertEqual(Dataset.objects.count(), 1)
+
+        flat = self.client.post(
+            self.url,
+            {"name": "Dataset duplicado", "type": "audio", "storage_uri": s3_uri},
+            format="json",
+        )
+        self.assertEqual(flat.status_code, 400)
+        self.assertIn("storage_uri", flat.json())
         self.assertEqual(Dataset.objects.count(), 1)
 
     def test_post_is_hidden_when_debug_is_disabled(self):

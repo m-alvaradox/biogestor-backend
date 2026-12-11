@@ -562,6 +562,21 @@ class ModelAPITests(APITestCase):
                     any(error["field"] == "/checksum" for error in response.json()["errors"])
                 )
 
+        mixed = self.client.post(
+            url,
+            {
+                "version_label": "revision",
+                "artifact_uri": "http://example.org/model",
+                "checksum": "",
+                "dataset_usages": [],
+            },
+            format="json",
+        )
+        problem = self.assert_problem(mixed, 400)
+        self.assertEqual(
+            {error["field"] for error in problem["errors"]},
+            {"/artifact_uri", "/checksum", "/dataset_usages"},
+        )
         self.assertFalse(ModelVersion.objects.exists())
 
     @override_settings(DATASET_VERSION_ALLOWED_S3_BUCKETS={"biogestor-seed"})

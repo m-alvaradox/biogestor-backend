@@ -192,7 +192,7 @@ class ModelVersionListView(ModelAPIView):
                 serializer = ModelVersionWriteSerializer(data=request.data)
                 serializer.is_valid()
                 if "checksum" in serializer.errors:
-                    raise ChecksumValidationError({"checksum": serializer.errors["checksum"]})
+                    raise ChecksumValidationError(serializer.errors)
                 serializer.is_valid(raise_exception=True)
                 values = dict(serializer.validated_data)
                 usages = values.pop("dataset_usages")

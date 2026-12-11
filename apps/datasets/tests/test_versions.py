@@ -172,6 +172,15 @@ class DatasetVersionTests(APITestCase):
                     any(error["field"] == "/checksum" for error in response.json()["errors"])
                 )
 
+        mixed = self.client.post(
+            self.versions_url(self.dataset.pk),
+            {"version_label": "revision", "storage_uri": [], "checksum": 123},
+            format="json",
+        )
+        self.assert_problem(mixed, 400, "INVALID_REQUEST")
+        self.assertEqual(
+            {error["field"] for error in mixed.json()["errors"]}, {"/checksum", "/storage_uri"}
+        )
         self.assertFalse(DatasetVersion.objects.exists())
 
     def test_duplicate_number_conflicts_only_within_the_same_dataset(self):
