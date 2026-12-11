@@ -40,6 +40,7 @@ INSTALLED_APPS = [
     "rest_framework",
     "rest_framework_simplejwt.token_blacklist",
     "apps.core.apps.CoreConfig",
+    "apps.catalogs.apps.CatalogsConfig",
     "apps.users.apps.UsersConfig",
     "apps.datasets.apps.DatasetsConfig",
     "apps.ml_models.apps.MlModelsConfig",

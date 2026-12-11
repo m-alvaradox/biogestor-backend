@@ -1,0 +1,235 @@
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError, connection, transaction
+from django.db.migrations.executor import MigrationExecutor
+from django.test import TestCase, TransactionTestCase
+from django.urls import reverse
+
+from apps.users.testing import AuthenticatedAPITestCase
+
+from .models import CatalogEntry
+
+
+def create_model_types():
+    for index, name in enumerate(
+        ("Classification", "Regression", "Detection", "Segmentation", "Tracking"),
+        start=1,
+    ):
+        CatalogEntry.objects.get_or_create(
+            category=CatalogEntry.Category.MODEL_TYPE,
+            name=name,
+            defaults={"sort_order": index * 10},
+        )
+
+
+class CatalogEntryModelTests(TestCase):
+    def setUp(self):
+        create_model_types()
+
+    def test_seeded_model_types_are_active_and_have_stable_ids(self):
+        entries = CatalogEntry.objects.filter(category=CatalogEntry.Category.MODEL_TYPE)
+
+        self.assertEqual(entries.count(), 5)
+        self.assertEqual(
+            set(entries.values_list("name", flat=True)),
+            {"Classification", "Regression", "Detection", "Segmentation", "Tracking"},
+        )
+        self.assertEqual(entries.filter(is_active=True).count(), 5)
+
+    def test_subtype_requires_model_type_parent(self):
+        model_type = CatalogEntry.objects.get(name="Classification")
+        subtype = CatalogEntry(
+            category=CatalogEntry.Category.MODEL_SUBTYPE,
+            name="Image classification",
+            parent=model_type,
+        )
+        subtype.full_clean()
+        subtype.save()
+
+        self.assertEqual(subtype.parent_id, model_type.pk)
+
+        invalid = CatalogEntry(
+            category=CatalogEntry.Category.MODEL_SUBTYPE,
+            name="Invalid",
+            parent=None,
+        )
+        with self.assertRaises(ValidationError):
+            invalid.full_clean()
+
+        wrong_parent = CatalogEntry(
+            category=CatalogEntry.Category.MODEL_SUBTYPE,
+            name="Wrong parent",
+            parent=CatalogEntry.objects.create(
+                category=CatalogEntry.Category.DATASET_TYPE,
+                name="Dataset",
+            ),
+        )
+        with self.assertRaises(ValidationError):
+            wrong_parent.full_clean()
+
+    def test_type_cannot_have_parent(self):
+        model_type = CatalogEntry.objects.get(name="Classification")
+        invalid = CatalogEntry(
+            category=CatalogEntry.Category.MODEL_TYPE,
+            name="Invalid type",
+            parent=model_type,
+        )
+
+        with self.assertRaises(ValidationError):
+            invalid.full_clean()
+
+    def test_uniqueness_is_scoped_by_category_and_parent(self):
+        model_type = CatalogEntry.objects.get(name="Classification")
+        other_type = CatalogEntry.objects.get(name="Regression")
+        CatalogEntry.objects.create(
+            category=CatalogEntry.Category.MODEL_SUBTYPE,
+            name="Shared name",
+            parent=model_type,
+        )
+        CatalogEntry.objects.create(
+            category=CatalogEntry.Category.MODEL_SUBTYPE,
+            name="Shared name",
+            parent=other_type,
+        )
+
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            CatalogEntry.objects.create(
+                category=CatalogEntry.Category.MODEL_SUBTYPE,
+                name="Shared name",
+                parent=model_type,
+            )
+
+
+class CatalogEntryApiTests(AuthenticatedAPITestCase):
+    def setUp(self):
+        super().setUp()
+        create_model_types()
+
+    def test_lists_active_model_types_with_stable_ids(self):
+        response = self.client.get(reverse("catalog-entry-list", args=["model_type"]))
+
+        self.assertEqual(response.status_code, 200)
+        items = response.json()["items"]
+        self.assertEqual(len(items), 5)
+        self.assertTrue(all(item["is_active"] for item in items))
+        self.assertTrue(all(item["parent_id"] is None for item in items))
+
+    def test_filters_subtypes_by_type_and_inactive_state(self):
+        model_type = CatalogEntry.objects.get(name="Classification")
+        active = CatalogEntry.objects.create(
+            category=CatalogEntry.Category.MODEL_SUBTYPE,
+            name="Active subtype",
+            parent=model_type,
+            is_active=True,
+        )
+        inactive = CatalogEntry.objects.create(
+            category=CatalogEntry.Category.MODEL_SUBTYPE,
+            name="Inactive subtype",
+            parent=model_type,
+            is_active=False,
+        )
+        other_type = CatalogEntry.objects.get(name="Regression")
+        CatalogEntry.objects.create(
+            category=CatalogEntry.Category.MODEL_SUBTYPE,
+            name="Other subtype",
+            parent=other_type,
+        )
+
+        active_response = self.client.get(
+            reverse("catalog-entry-list", args=["model_subtype"]),
+            {"type_id": str(model_type.pk)},
+        )
+        all_response = self.client.get(
+            reverse("catalog-entry-list", args=["model_subtype"]),
+            {"type_id": str(model_type.pk), "include_inactive": "true"},
+        )
+
+        self.assertEqual(active_response.status_code, 200, active_response.content.decode())
+        self.assertEqual(all_response.status_code, 200, all_response.content.decode())
+        self.assertEqual(
+            [item["id"] for item in active_response.json()["items"]],
+            [str(active.pk)],
+        )
+        self.assertEqual(
+            {item["id"] for item in all_response.json()["items"]},
+            {str(active.pk), str(inactive.pk)},
+        )
+
+    def test_rejects_unknown_category_and_invalid_type_filter(self):
+        unknown = self.client.get(reverse("catalog-entry-list", args=["dataset_type"]))
+        invalid_uuid = self.client.get(
+            reverse("catalog-entry-list", args=["model_subtype"]),
+            {"type_id": "not-a-uuid"},
+        )
+
+        self.assertEqual(unknown.status_code, 400)
+        self.assertEqual(invalid_uuid.status_code, 400)
+
+    def test_requires_authentication(self):
+        self.client.credentials()
+        self.client.force_authenticate(user=None)
+
+        response = self.client.get(reverse("catalog-entry-list", args=["model_type"]))
+
+        self.assertEqual(response.status_code, 401)
+
+
+class CatalogEntryPostgresConstraintTests(TransactionTestCase):
+    def test_database_enforces_hierarchy(self):
+        model_type = CatalogEntry.objects.create(
+            category=CatalogEntry.Category.MODEL_TYPE,
+            name="Classification",
+        )
+        dataset_type = CatalogEntry.objects.create(
+            category=CatalogEntry.Category.DATASET_TYPE,
+            name="Dataset",
+        )
+
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            CatalogEntry.objects.create(
+                category=CatalogEntry.Category.MODEL_SUBTYPE,
+                name="Invalid parent",
+                parent=dataset_type,
+            )
+
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            CatalogEntry.objects.create(
+                category=CatalogEntry.Category.MODEL_TYPE,
+                name="Invalid type",
+                parent=model_type,
+            )
+
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            CatalogEntry.objects.create(
+                category=CatalogEntry.Category.MODEL_SUBTYPE,
+                name="Missing parent",
+                parent=None,
+            )
+
+
+class CatalogEntryMigrationTests(TransactionTestCase):
+    migrate_from = ("catalogs", "0001_initial")
+    migrate_to = ("catalogs", "0003_catalog_hierarchy_trigger")
+
+    def test_migration_creates_stable_model_types_and_hierarchy(self):
+        executor = MigrationExecutor(connection)
+        executor.migrate([self.migrate_from])
+        old_apps = executor.loader.project_state([self.migrate_from]).apps
+        CatalogEntry = old_apps.get_model("catalogs", "CatalogEntry")
+        self.assertFalse(CatalogEntry.objects.exists())
+
+        executor = MigrationExecutor(connection)
+        executor.migrate([self.migrate_to])
+        apps = executor.loader.project_state([self.migrate_to]).apps
+        CatalogEntry = apps.get_model("catalogs", "CatalogEntry")
+
+        entries = CatalogEntry.objects.filter(category="model_type")
+        self.assertEqual(entries.count(), 5)
+        self.assertEqual(len({entry.pk for entry in entries}), 5)
+
+        model_type = entries.get(name="Classification")
+        subtype = CatalogEntry.objects.create(
+            category="model_subtype",
+            name="Image classification",
+            parent_id=model_type.pk,
+        )
+        self.assertEqual(subtype.parent_id, model_type.pk)

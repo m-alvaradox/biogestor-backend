@@ -49,7 +49,12 @@ class PermissionMatrixTests(SimpleTestCase):
         self.assertEqual(set(PERMISSION_MATRIX), set(User.UserRole.values))
 
     def test_administrator_has_every_operation_on_every_resource(self):
-        for resource in [Resource.DATASETS, Resource.DATASET_VERSIONS, Resource.USERS]:
+        for resource in [
+            Resource.CATALOGS,
+            Resource.DATASETS,
+            Resource.DATASET_VERSIONS,
+            Resource.USERS,
+        ]:
             for operation in ALL_OPERATIONS:
                 with self.subTest(resource=resource, operation=operation):
                     self.assertTrue(role_can(User.UserRole.ADMINISTRATOR, resource, operation))
