@@ -4,6 +4,8 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils import timezone
 from rest_framework import serializers
 
+from apps.catalogs.defaults import DATASET_LABEL_CODES, dataset_label_id
+from apps.catalogs.models import CatalogEntry
 from apps.core.serializers import JsonTextField
 from apps.users.models import User
 from apps.users.serializers import UserSummarySerializer
@@ -20,10 +22,25 @@ from .validators import (
 
 class DatasetListSerializer(serializers.ModelSerializer):
     owner = UserSummarySerializer(read_only=True)
+    type_id = serializers.UUIDField(source="type_entry_id", read_only=True)
+    status_id = serializers.UUIDField(source="status_entry_id", read_only=True)
+    type_name = serializers.CharField(source="type_entry.name", read_only=True, default=None)
+    status_name = serializers.CharField(source="status_entry.name", read_only=True, default=None)
 
     class Meta:
         model = Dataset
-        fields = ["id", "name", "type", "status", "owner", "created_at"]
+        fields = [
+            "id",
+            "name",
+            "type",
+            "type_id",
+            "type_name",
+            "status",
+            "status_id",
+            "status_name",
+            "owner",
+            "created_at",
+        ]
 
 
 class DatasetStorageSerializer(serializers.ModelSerializer):
@@ -49,6 +66,11 @@ class DatasetStorageSerializer(serializers.ModelSerializer):
 
 
 class DatasetCreateSerializer(serializers.ModelSerializer):
+    type = serializers.ChoiceField(choices=Dataset.DatasetType.choices, required=False)
+    type_id = serializers.UUIDField(source="type_entry_id", required=False)
+    status_id = serializers.UUIDField(source="status_entry_id", required=False, allow_null=True)
+    type_name = serializers.CharField(source="type_entry.name", read_only=True, default=None)
+    status_name = serializers.CharField(source="status_entry.name", read_only=True, default=None)
     owner = serializers.PrimaryKeyRelatedField(
         queryset=User.objects.all(),
         required=False,
@@ -70,7 +92,11 @@ class DatasetCreateSerializer(serializers.ModelSerializer):
             "id",
             "name",
             "type",
+            "type_id",
+            "type_name",
             "status",
+            "status_id",
+            "status_name",
             "owner",
             "created_at",
             "description",
@@ -94,6 +120,13 @@ class DatasetCreateSerializer(serializers.ModelSerializer):
         return value
 
     def validate(self, attrs):
+        if not self.partial and "type" not in attrs and "type_entry_id" not in attrs:
+            raise serializers.ValidationError({"type": ["Indica type_id o type."]})
+        if self.instance is None and "status" not in attrs and "status_entry_id" not in attrs:
+            attrs["status"] = Dataset.Status.ACTIVE
+        self.resolve_label(attrs, "type", CatalogEntry.Category.DATASET_TYPE)
+        self.resolve_label(attrs, "status", CatalogEntry.Category.DATASET_STATUS)
+
         storage_uri_present = "storage_uri" in self.initial_data
         nested_storage = self.initial_data.get("storage")
         nested_uri_present = isinstance(nested_storage, dict) and "s3_uri" in nested_storage
@@ -128,6 +161,31 @@ class DatasetCreateSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(errors)
 
         return attrs
+
+    def resolve_label(self, attrs, field, category):
+        entry_field = f"{field}_entry_id"
+        if field not in attrs and entry_field not in attrs:
+            return
+        code = attrs.get(field)
+        legacy_id = dataset_label_id(category, code) if code else None
+        identifier = attrs.get(entry_field, legacy_id)
+        error_field = f"{field}_id"
+        if field in attrs and identifier != legacy_id:
+            raise serializers.ValidationError(
+                {error_field: ["La etiqueta no coincide con el código."]}
+            )
+        if identifier is not None:
+            entry = CatalogEntry.objects.filter(pk=identifier, category=category).first()
+            retained = self.instance and (
+                getattr(self.instance, entry_field) == identifier
+                or (legacy_id is not None and getattr(self.instance, field) == code)
+            )
+            if entry is None or (not entry.is_active and not retained):
+                raise serializers.ValidationError(
+                    {error_field: ["Selecciona una etiqueta activa."]}
+                )
+        attrs[entry_field] = identifier
+        attrs[field] = DATASET_LABEL_CODES.get(identifier)
 
     def create(self, validated_data):
         dataset = Dataset(**validated_data)

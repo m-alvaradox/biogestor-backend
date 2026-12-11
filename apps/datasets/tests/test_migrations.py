@@ -7,6 +7,7 @@ from django.db.migrations.executor import MigrationExecutor
 from django.test import TransactionTestCase, override_settings, tag
 from rest_framework.test import APIClient
 
+from apps.catalogs.defaults import DATASET_CATALOG_DEFAULTS, dataset_label_id
 from apps.datasets.serializers import DatasetUpdateSerializer
 from apps.ml_models.models import MODEL_STATUS_IDS
 from apps.users.models import User
@@ -40,6 +41,13 @@ def migrate_to_latest():
             catalog_entry_model.objects.get_or_create(
                 pk=MODEL_STATUS_IDS[code], defaults={"category": "model_status", "name": name}
             )
+    if ("catalogs", "0005_seed_dataset_labels") in executor.loader.applied_migrations:
+        for category, labels in DATASET_CATALOG_DEFAULTS.items():
+            for code, name in labels.items():
+                catalog_entry_model.objects.get_or_create(
+                    pk=dataset_label_id(category, code),
+                    defaults={"category": category, "name": name},
+                )
     executor.migrate(executor.loader.graph.leaf_nodes())
 
 
@@ -346,6 +354,7 @@ class DatasetS3UriLengthMigrationTests(TransactionTestCase):
         Dataset = self.apps.get_model("datasets", "Dataset")
         dataset = Dataset.objects.get(pk=self.dataset.pk)
         expected_reference = dataset.storage_uri
+        migrate_to_latest()
 
         response = self.client.patch(
             f"/api/v1/datasets/{dataset.pk}/",

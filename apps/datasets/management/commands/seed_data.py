@@ -19,6 +19,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
+from apps.catalogs.defaults import dataset_label_id
 from apps.datasets.models import Dataset
 from apps.ml_models.models import MODEL_STATUS_IDS
 from apps.users.models import User
@@ -379,6 +380,8 @@ def seed_datasets():
         data["owner"] = user(owner_email) if owner_email else None
         data["metadata"] = historical_metadata(data)
         data["storage_uri"] = s3_uri
+        data["type_entry_id"] = dataset_label_id("dataset_type", data["type"])
+        data["status_entry_id"] = dataset_label_id("dataset_status", data.get("status", "active"))
         dataset, created = Dataset.objects.get_or_create(
             s3_uri=s3_uri,
             defaults=data,
@@ -386,6 +389,11 @@ def seed_datasets():
         if not created:
             data.pop("metadata")
             data.pop("storage_uri")
+            # Keep classifications selected after the original seed run.
+            data.pop("type_entry_id")
+            data.pop("status_entry_id")
+            data.pop("type")
+            data.pop("status", None)
             Dataset.objects.filter(pk=dataset.pk).update(**data)
         created_count += created
     return created_count, len(DATASETS)

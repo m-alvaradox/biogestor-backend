@@ -7,6 +7,8 @@ from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models.functions import Now
 
+from apps.catalogs.models import CatalogEntry
+
 from .validators import (
     VERSION_LABEL_PATTERN,
     validate_checksum,
@@ -40,7 +42,15 @@ class Dataset(models.Model):
 
     # Required metadata (PO decision)
     name = models.CharField(max_length=150, null=False)
-    type = models.CharField(max_length=20, choices=DatasetType.choices, null=False)
+    type = models.CharField(max_length=20, choices=DatasetType.choices, null=True, blank=True)
+    type_entry = models.ForeignKey(
+        CatalogEntry,
+        db_column="type_id",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="type_datasets",
+    )
 
     # Prototype list view: name, type, researcher (owner), registration date, status
     owner = models.ForeignKey(
@@ -51,7 +61,15 @@ class Dataset(models.Model):
         related_name="datasets",
     )
     status = models.CharField(
-        max_length=20, choices=Status.choices, default=Status.ACTIVE, null=True
+        max_length=20, choices=Status.choices, default=Status.ACTIVE, null=True, blank=True
+    )
+    status_entry = models.ForeignKey(
+        CatalogEntry,
+        db_column="status_id",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="status_datasets",
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -82,6 +100,10 @@ class Dataset(models.Model):
     class Meta:
         ordering = ["-created_at"]
         constraints = [
+            models.CheckConstraint(
+                condition=models.Q(type__isnull=False) | models.Q(type_entry__isnull=False),
+                name="dataset_type_or_catalog_required",
+            ),
             models.UniqueConstraint(
                 fields=["s3_uri"],
                 condition=models.Q(s3_uri__startswith="s3://"),
@@ -97,6 +119,11 @@ class Dataset(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.get_type_display()})"
+
+    def clean(self):
+        super().clean()
+        if not self.type and not self.type_entry_id:
+            raise ValidationError({"type": "Indica un tipo de dataset."})
 
 
 class DatasetVersion(models.Model):

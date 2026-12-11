@@ -4,6 +4,7 @@ from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.catalogs.models import CatalogEntry
 from apps.users.models import User
 from apps.users.testing import AuthenticatedAPITestCase
 
@@ -33,6 +34,39 @@ class DatasetListEndpointTests(AuthenticatedAPITestCase):
             {"count": 0, "next": None, "previous": None, "results": []},
         )
 
+    def test_uses_catalog_labels_and_retains_an_inactive_historical_type(self):
+        type_entry = CatalogEntry.objects.create(category="dataset_type", name="Telemetría")
+        status_entry = CatalogEntry.objects.create(category="dataset_status", name="En revisión")
+        payload = {
+            "name": "Sensores",
+            "type_id": str(type_entry.pk),
+            "status_id": str(status_entry.pk),
+        }
+        response = self.client.post(self.url, payload, format="json")
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        created = response.json()
+        self.assertIsNone(created["type"])
+        self.assertEqual(created["type_name"], "Telemetría")
+        self.assertEqual(created["status_name"], "En revisión")
+        self.assertEqual(
+            [
+                item["id"]
+                for item in self.client.get(self.url, {"type_id": type_entry.pk}).json()["results"]
+            ],
+            [created["id"]],
+        )
+        type_entry.is_active = False
+        type_entry.save(update_fields=["is_active"])
+        updated = self.client.patch(
+            reverse("dataset-detail", args=[created["id"]]),
+            {"name": "Sensores del estanque"},
+            format="json",
+        )
+        self.assertEqual(updated.status_code, 200, updated.content.decode())
+        self.assertEqual(updated.json()["type_id"], str(type_entry.pk))
+        self.assertEqual(updated.json()["type_name"], "Telemetría")
+        self.assertEqual(self.client.post(self.url, payload, format="json").status_code, 400)
+
     def test_returns_list_fields_with_owner_summary_or_null(self):
         owner = User.objects.create(name="Ana Pérez", email="ana@example.com")
         with_owner = create_dataset("Cantos de aves", owner=owner)
@@ -48,7 +82,18 @@ class DatasetListEndpointTests(AuthenticatedAPITestCase):
         results = {item["id"]: item for item in response.json()["results"]}
         self.assertEqual(
             set(results[with_owner.id]),
-            {"id", "name", "type", "status", "owner", "created_at"},
+            {
+                "id",
+                "name",
+                "type",
+                "type_id",
+                "type_name",
+                "status",
+                "status_id",
+                "status_name",
+                "owner",
+                "created_at",
+            },
         )
         self.assertEqual(results[with_owner.id]["owner"], {"id": owner.id, "name": "Ana Pérez"})
         self.assertIsNone(results[without_owner.id]["owner"])
@@ -661,7 +706,11 @@ class DatasetDetailEndpointTests(AuthenticatedAPITestCase):
                 "id",
                 "name",
                 "type",
+                "type_id",
+                "type_name",
                 "status",
+                "status_id",
+                "status_name",
                 "owner",
                 "created_at",
                 "description",

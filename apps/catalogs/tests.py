@@ -155,7 +155,7 @@ class CatalogEntryApiTests(AuthenticatedAPITestCase):
         )
 
     def test_rejects_unknown_category_and_invalid_type_filter(self):
-        unknown = self.client.get(reverse("catalog-entry-list", args=["dataset_type"]))
+        unknown = self.client.get(reverse("catalog-entry-list", args=["unknown"]))
         invalid_uuid = self.client.get(
             reverse("catalog-entry-list", args=["model_subtype"]),
             {"type_id": "not-a-uuid"},
@@ -171,6 +171,28 @@ class CatalogEntryApiTests(AuthenticatedAPITestCase):
         response = self.client.get(reverse("catalog-entry-list", args=["model_type"]))
 
         self.assertEqual(response.status_code, 401)
+
+    def test_quick_creation_requires_permission_and_an_active_parent(self):
+        types_url = reverse("catalog-entry-list", args=["model_type"])
+        subtypes_url = reverse("catalog-entry-list", args=["model_subtype"])
+        response = self.client.post(types_url, {"name": "Red neuronal"}, format="json")
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        parent_id = response.json()["id"]
+        self.assertEqual(
+            self.client.post(types_url, {"name": "Red neuronal"}, format="json").status_code, 409
+        )
+        payload = {"name": "Transformer", "parent_id": parent_id}
+        self.assertEqual(self.client.post(subtypes_url, payload, format="json").status_code, 201)
+        CatalogEntry.objects.filter(pk=parent_id).update(is_active=False)
+        payload["name"] = "Otro subtipo"
+        self.assertEqual(self.client.post(subtypes_url, payload, format="json").status_code, 422)
+
+        self.profile.role = "data_scientist"
+        self.profile.save(update_fields=["role"])
+        self.assertEqual(
+            self.client.post(types_url, {"name": "Sin permiso"}, format="json").status_code, 403
+        )
+        self.assertFalse(CatalogEntry.objects.filter(name="Sin permiso").exists())
 
 
 class CatalogEntryPostgresConstraintTests(TransactionTestCase):

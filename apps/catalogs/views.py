@@ -1,7 +1,8 @@
 from uuid import UUID
 
+from django.db import IntegrityError, transaction
 from django.shortcuts import get_object_or_404
-from rest_framework.exceptions import ParseError
+from rest_framework.exceptions import APIException, ParseError
 from rest_framework.generics import GenericAPIView
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import IsAuthenticated
@@ -12,7 +13,20 @@ from apps.core.problems import ProblemDetailsMixin
 from apps.users.permissions import HasRolePermission, Resource
 
 from .models import CatalogEntry
-from .serializers import CatalogEntrySerializer
+from .serializers import CatalogEntrySerializer, QuickCatalogEntrySerializer
+
+SELECTOR_CATEGORIES = {
+    CatalogEntry.Category.DATASET_TYPE,
+    CatalogEntry.Category.DATASET_STATUS,
+    CatalogEntry.Category.MODEL_TYPE,
+    CatalogEntry.Category.MODEL_SUBTYPE,
+    CatalogEntry.Category.MODEL_STATUS,
+}
+
+
+class CatalogNameConflict(APIException):
+    status_code = 409
+    default_detail = "Ya existe una etiqueta con ese nombre en esta categoría."
 
 
 class CatalogEntryListView(ProblemDetailsMixin, GenericAPIView):
@@ -24,11 +38,7 @@ class CatalogEntryListView(ProblemDetailsMixin, GenericAPIView):
     queryset = CatalogEntry.objects.all()
 
     def get(self, request, category):
-        if category not in {
-            CatalogEntry.Category.MODEL_TYPE,
-            CatalogEntry.Category.MODEL_SUBTYPE,
-            CatalogEntry.Category.MODEL_STATUS,
-        }:
+        if category not in SELECTOR_CATEGORIES:
             raise ParseError("La categoría de catálogo no está disponible.")
 
         include_inactive = request.query_params.get("include_inactive", "false")
@@ -61,3 +71,23 @@ class CatalogEntryListView(ProblemDetailsMixin, GenericAPIView):
 
         entries = queryset.order_by("sort_order", "name", "id")
         return Response({"items": CatalogEntrySerializer(entries, many=True).data})
+
+    def post(self, request, category):
+        if category not in SELECTOR_CATEGORIES:
+            raise ParseError("La categoría de catálogo no está disponible.")
+        serializer = QuickCatalogEntrySerializer(data=request.data, context={"category": category})
+        serializer.is_valid(raise_exception=True)
+        values = serializer.validated_data
+        candidates = CatalogEntry.objects.filter(
+            category=category, name=values["name"], parent_id=values.get("parent_id")
+        )
+        if candidates.exists():
+            raise CatalogNameConflict()
+        try:
+            with transaction.atomic():
+                entry = CatalogEntry.objects.create(category=category, **values)
+        except IntegrityError as error:
+            if not candidates.exists():
+                raise
+            raise CatalogNameConflict() from error
+        return Response(CatalogEntrySerializer(entry).data, status=201)

@@ -36,7 +36,7 @@ from .validators import available_version_label, validate_storage_uri
 
 
 class DatasetViewMixin:
-    queryset = Dataset.objects.select_related("owner")
+    queryset = Dataset.objects.select_related("owner", "type_entry", "status_entry")
     permission_classes = [IsAuthenticated, HasRolePermission]
     permission_resource = Resource.DATASETS
 
@@ -52,6 +52,15 @@ class DatasetListView(DatasetViewMixin, ListCreateAPIView):
     def get_queryset(self):
         queryset = super().get_queryset()
         params = self.request.query_params
+
+        for field in ("type", "status"):
+            raw_identifier = params.get(f"{field}_id")
+            if raw_identifier is not None:
+                try:
+                    identifier = UUID(raw_identifier)
+                except ValueError as error:
+                    raise ValidationError({f"{field}_id": "Indica un UUID válido."}) from error
+                queryset = queryset.filter(**{f"{field}_entry_id": identifier})
 
         dataset_type = params.get("type")
         if dataset_type:

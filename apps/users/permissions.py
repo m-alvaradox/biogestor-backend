@@ -50,7 +50,7 @@ class Resource:
 # Only the administrator role exists for now (PO decision), with full access.
 PERMISSION_MATRIX = {
     User.UserRole.ADMINISTRATOR: {
-        Resource.CATALOGS: ALL_OPERATIONS,
+        Resource.CATALOGS: frozenset({Operation.VIEW, Operation.CREATE}),
         Resource.DATASETS: ALL_OPERATIONS,
         Resource.DATASET_VERSIONS: ALL_OPERATIONS,
         Resource.USERS: ALL_OPERATIONS,
