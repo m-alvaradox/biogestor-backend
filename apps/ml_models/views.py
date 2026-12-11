@@ -2,7 +2,7 @@ import logging
 from uuid import UUID
 
 from django.db import IntegrityError, connection, transaction
-from django.db.models import ProtectedError
+from django.db.models import Prefetch, ProtectedError
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.exceptions import APIException, NotAuthenticated, ParseError, ValidationError
@@ -14,12 +14,14 @@ from rest_framework.response import Response
 
 from apps.core.pagination import keyset_page
 from apps.core.problems import ProblemDetailsMixin
-from apps.datasets.models import DatasetVersion
+from apps.datasets.models import Dataset, DatasetVersion
+from apps.datasets.views import _parse_dataset_id
 from apps.users.authentication import get_profile
 from apps.users.models import User
 
 from .models import Model, ModelVersion, ModelVersionDatasetVersion
 from .serializers import (
+    DatasetLinkedModelVersionSerializer,
     ModelSerializer,
     ModelVersionSerializer,
     ModelVersionWriteSerializer,
@@ -202,3 +204,34 @@ class ModelVersionDetailView(ModelAPIView):
             pk=_parse_uuid(model_version_id, field="model_version_id"),
         )
         return Response(ModelVersionSerializer(version).data)
+
+
+class DatasetLinkedModelListView(ModelAPIView):
+    def get(self, request, dataset_id):
+        dataset = get_object_or_404(Dataset, pk=_parse_dataset_id(dataset_id))
+        links = ModelVersionDatasetVersion.objects.filter(dataset_version__dataset=dataset)
+        versions = (
+            ModelVersion.objects.filter(pk__in=links.values("model_version"))
+            .select_related("model")
+            .prefetch_related(
+                Prefetch(
+                    "dataset_usages",
+                    queryset=links.select_related("dataset_version").order_by(
+                        "dataset_version__version_number"
+                    ),
+                    to_attr="dataset_links",
+                )
+            )
+        )
+        page, next_cursor = keyset_page(
+            versions,
+            request.query_params,
+            salt="biogestor.dataset-models.cursor",
+            scope=(dataset.pk,),
+        )
+        return Response(
+            {
+                "items": DatasetLinkedModelVersionSerializer(page, many=True).data,
+                "next_cursor": next_cursor,
+            }
+        )

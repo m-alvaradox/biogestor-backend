@@ -472,6 +472,133 @@ class ModelAPITests(APITestCase):
         model.refresh_from_db()
         self.assertEqual(model.name, PAYLOAD["name"])
 
+    def create_snapshot(self, dataset, number):
+        return DatasetVersion.objects.create(
+            dataset=dataset,
+            version_number=number,
+            storage_uri=f"s3://biogestor-seed/datasets/{dataset.pk}/v{number}/manifest.json",
+            checksum=CHECKSUM,
+            created_by=self.admin,
+        )
+
+    def create_linked_version(self, model, number, usages, **fields):
+        with transaction.atomic():
+            version = ModelVersion.objects.create(
+                model=model,
+                version_number=number,
+                artifact_uri=f"s3://biogestor-seed/models/{model.slug}/v{number}/model.bin",
+                checksum=CHECKSUM,
+                created_by=self.admin,
+                **fields,
+            )
+            for snapshot, usage_type in usages:
+                ModelVersionDatasetVersion.objects.create(
+                    model_version=version, dataset_version=snapshot, usage_type=usage_type
+                )
+        return version
+
+    def linked_models_url(self, dataset_id):
+        return reverse("dataset-linked-model-list", args=[dataset_id])
+
+    def test_lists_model_versions_that_use_the_dataset(self):
+        dataset = Dataset.objects.create(name="Audios de prueba", type=Dataset.DatasetType.AUDIO)
+        other_dataset = Dataset.objects.create(name="Otros audios", type=Dataset.DatasetType.AUDIO)
+        first, second = self.create_snapshot(dataset, 1), self.create_snapshot(dataset, 2)
+        foreign = self.create_snapshot(other_dataset, 1)
+        model = Model.objects.create(**PAYLOAD)
+        other = Model.objects.create(**{**PAYLOAD, "slug": "otro-modelo", "name": "Otro"})
+        linked = self.create_linked_version(
+            model,
+            1,
+            [(second, "test"), (first, "training"), (foreign, "validation")],
+            version_label="1.0.0",
+            status="approved",
+        )
+        self.create_linked_version(other, 1, [(foreign, "training")])
+
+        response = self.client.get(self.linked_models_url(dataset.pk))
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertIsNone(data["next_cursor"])
+        self.assertEqual(len(data["items"]), 1)
+        item = data["items"][0]
+        self.assertEqual(item["id"], str(linked.pk))
+        self.assertEqual(item["version_number"], 1)
+        self.assertEqual(item["version_label"], "1.0.0")
+        self.assertEqual(item["status"], "approved")
+        self.assertEqual(item["model"], {"id": str(model.pk), "name": model.name})
+        self.assertEqual(
+            item["dataset_usages"],
+            [
+                {
+                    "dataset_version_id": str(first.pk),
+                    "dataset_version_number": 1,
+                    "usage_type": "training",
+                },
+                {
+                    "dataset_version_id": str(second.pk),
+                    "dataset_version_number": 2,
+                    "usage_type": "test",
+                },
+            ],
+        )
+
+    def test_lists_no_linked_models_for_an_unused_dataset(self):
+        dataset = Dataset.objects.create(name="Sin uso", type=Dataset.DatasetType.AUDIO)
+        self.create_snapshot(dataset, 1)
+
+        response = self.client.get(self.linked_models_url(dataset.pk))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"items": [], "next_cursor": None})
+
+    def test_linked_models_pages_without_duplicates(self):
+        dataset = Dataset.objects.create(name="Audios de prueba", type=Dataset.DatasetType.AUDIO)
+        other_dataset = Dataset.objects.create(name="Otros audios", type=Dataset.DatasetType.AUDIO)
+        snapshot = self.create_snapshot(dataset, 1)
+        model = Model.objects.create(**PAYLOAD)
+        versions = [
+            self.create_linked_version(model, number, [(snapshot, "training")])
+            for number in range(1, 4)
+        ]
+        ModelVersion.objects.update(created_at=versions[0].created_at)
+        ordered_ids = [str(v.pk) for v in sorted(versions, key=lambda v: v.pk, reverse=True)]
+        url = self.linked_models_url(dataset.pk)
+
+        first = self.client.get(url, {"limit": 2})
+        self.assertEqual(first.status_code, 200)
+        cursor = first.json()["next_cursor"]
+        self.assertEqual([item["id"] for item in first.json()["items"]], ordered_ids[:2])
+        second = self.client.get(url, {"limit": 2, "cursor": cursor})
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual([item["id"] for item in second.json()["items"]], ordered_ids[2:])
+        self.assertIsNone(second.json()["next_cursor"])
+
+        other_url = self.linked_models_url(other_dataset.pk)
+        self.assert_problem(self.client.get(other_url, {"cursor": cursor}), 400)
+
+    def test_linked_models_rejects_unknown_datasets_and_invalid_queries(self):
+        dataset = Dataset.objects.create(name="Audios de prueba", type=Dataset.DatasetType.AUDIO)
+        url = self.linked_models_url(dataset.pk)
+
+        self.assert_problem(self.client.get(self.linked_models_url(dataset.pk + 1)), 404)
+        self.assert_problem(self.client.get(self.linked_models_url("abc")), 400)
+        for query in ("?limit=0", "?limit=101", "?cursor=falso", "?status=approved"):
+            with self.subTest(query=query):
+                self.assert_problem(self.client.get(f"{url}{query}"), 400)
+
+    def test_linked_models_require_an_active_admin(self):
+        dataset = Dataset.objects.create(name="Audios de prueba", type=Dataset.DatasetType.AUDIO)
+        url = self.linked_models_url(dataset.pk)
+
+        self.client.credentials()
+        self.assert_problem(self.client.get(url), 401)
+        self.authenticate(self.inactive)
+        self.assert_problem(self.client.get(url), 401)
+        self.authenticate(self.reader)
+        self.assert_problem(self.client.get(url), 403)
+
 
 @skipUnless(connection.vendor == "postgresql", "Requires deferred PostgreSQL constraints.")
 class ModelVersionTrainingTests(TransactionTestCase):

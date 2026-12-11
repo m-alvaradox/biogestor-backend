@@ -141,6 +141,37 @@ class ModelVersionSerializer(serializers.ModelSerializer):
         )
 
 
+class LinkedModelSerializer(serializers.Serializer):
+    id = serializers.UUIDField(read_only=True)
+    name = serializers.CharField(read_only=True)
+
+
+class LinkedDatasetUsageSerializer(serializers.Serializer):
+    dataset_version_id = serializers.UUIDField(read_only=True)
+    dataset_version_number = serializers.IntegerField(
+        source="dataset_version.version_number", read_only=True
+    )
+    usage_type = serializers.CharField(read_only=True)
+
+
+class DatasetLinkedModelVersionSerializer(serializers.ModelSerializer):
+    created_at = serializers.DateTimeField(default_timezone=UTC, read_only=True)
+    model = LinkedModelSerializer(read_only=True)
+    dataset_usages = LinkedDatasetUsageSerializer(source="dataset_links", many=True, read_only=True)
+
+    class Meta:
+        model = ModelVersion
+        fields = (
+            "id",
+            "version_number",
+            "version_label",
+            "status",
+            "created_at",
+            "model",
+            "dataset_usages",
+        )
+
+
 class DatasetUsageWriteSerializer(serializers.Serializer):
     dataset_version_id = serializers.UUIDField()
     usage_type = serializers.ChoiceField(choices=ModelVersionDatasetVersion.UsageType.choices)

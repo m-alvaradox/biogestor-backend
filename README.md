@@ -556,6 +556,42 @@ Sustituye el UUID del ejemplo por el de una versión de dataset registrada. Cada
 
 La API devuelve `409` si el número ya existe para ese modelo, `422` si la referencia o los vínculos son inválidos y `404` si la versión solicitada no pertenece al modelo indicado.
 
+### Modelos vinculados a un dataset
+
+```http
+GET /api/v1/datasets/{dataset_id}/models/
+Authorization: Bearer <access_token>
+```
+
+Lista las versiones de modelo que usan alguna versión del dataset. Cada elemento incluye el modelo (`id`, `name`) y, en `dataset_usages`, solo los vínculos con versiones de ese dataset, ordenados por número de versión. Requiere JWT Bearer y un perfil administrador activo, igual que el catálogo de modelos.
+
+La lista ordena por fecha de creación e identificador descendentes. Admite `limit` entre 1 y 100 (20 por defecto) y `cursor` para continuar en el mismo dataset. Un dataset sin vínculos devuelve `{"items": [], "next_cursor": null}`.
+
+```json
+{
+  "items": [
+    {
+      "id": "6f1c2a4e-9b7d-4c1a-8e2f-3d5b7a9c1e0f",
+      "version_number": 2,
+      "version_label": "2.0.0",
+      "status": "approved",
+      "created_at": "2026-12-10T15:00:00Z",
+      "model": {"id": "0b8e7f3a-2c4d-4e6f-8a1b-9c0d2e4f6a8b", "name": "Clasificador demo"},
+      "dataset_usages": [
+        {
+          "dataset_version_id": "ab54e8e4-187a-4222-8222-e5bee2e3b5dc",
+          "dataset_version_number": 3,
+          "usage_type": "training"
+        }
+      ]
+    }
+  ],
+  "next_cursor": null
+}
+```
+
+La API devuelve `400` si `dataset_id` no es un entero positivo o la consulta es inválida, `401` sin JWT válido o con perfil inactivo, `403` si el perfil no es administrador y `404` si el dataset no existe. Los errores usan `application/problem+json`.
+
 
 ## Usuarios
 
