@@ -31,7 +31,7 @@ from .serializers import (
     DatasetVersionCreateSerializer,
     DatasetVersionSerializer,
 )
-from .validators import validate_storage_uri
+from .validators import available_version_label, validate_storage_uri
 
 
 class DatasetViewMixin:
@@ -201,7 +201,15 @@ class DatasetVersionListView(DatasetVersionAPIView):
                         )
                     values["version_number"] = maximum + 1
                 if "version_label" not in values:
-                    values["version_label"] = f"v{values['version_number']}"
+                    reserved_labels = set(
+                        DatasetVersion.objects.filter(dataset=dataset).values_list(
+                            "version_label", flat=True
+                        )
+                    )
+                    values["version_label"] = available_version_label(
+                        reserved_labels,
+                        f"v{values['version_number']}",
+                    )
                 try:
                     validate_storage_uri(values["storage_uri"], values["version_number"])
                 except DjangoValidationError as error:

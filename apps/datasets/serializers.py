@@ -213,8 +213,6 @@ class DatasetVersionCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 {"non_field_errors": ["Indica version_number o version_label."]}
             )
-        if "version_number" in attrs and "version_label" not in attrs:
-            attrs["version_label"] = f"v{attrs['version_number']}"
         try:
             validate_storage_uri(
                 attrs["storage_uri"],

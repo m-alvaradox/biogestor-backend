@@ -223,6 +223,49 @@ class ModelAPITests(APITestCase):
         self.assertEqual(version.version_label, "revision-7")
 
     @override_settings(DATASET_VERSION_ALLOWED_S3_BUCKETS={"biogestor-seed"})
+    def test_legacy_number_payload_uses_available_label_suffix(self):
+        model = Model.objects.create(**PAYLOAD)
+        dataset = Dataset.objects.create(name="Entrenamiento", type=Dataset.DatasetType.AUDIO)
+        snapshot = DatasetVersion.objects.create(
+            dataset=dataset,
+            version_number=1,
+            version_label="dataset-v1",
+            storage_uri="s3://biogestor-seed/audio/v1/manifest.json",
+            checksum=CHECKSUM,
+            created_by=self.admin,
+        )
+        url = reverse("model-version-list", args=[model.pk])
+        base = {
+            "artifact_uri": "https://huggingface.co/example/model",
+            "checksum": CHECKSUM,
+            "dataset_usages": [
+                {"dataset_version_id": str(snapshot.pk), "usage_type": "training"}
+            ],
+        }
+
+        first = self.client.post(
+            url,
+            {**base, "version_number": 1, "version_label": "v7"},
+            format="json",
+        )
+        second = self.client.post(
+            url,
+            {**base, "version_number": 2, "version_label": "v7_2"},
+            format="json",
+        )
+        derived = self.client.post(
+            url,
+            {**base, "version_number": 7},
+            format="json",
+        )
+
+        self.assertEqual(first.status_code, 201, first.content.decode())
+        self.assertEqual(second.status_code, 201, second.content.decode())
+        self.assertEqual(derived.status_code, 201, derived.content.decode())
+        version = model.versions.get(version_number=7)
+        self.assertEqual(version.version_label, "v7_3")
+
+    @override_settings(DATASET_VERSION_ALLOWED_S3_BUCKETS={"biogestor-seed"})
     def test_rejects_duplicate_label_and_accepts_it_for_another_model(self):
         model = Model.objects.create(**PAYLOAD)
         other = Model.objects.create(**{**PAYLOAD, "slug": "otro-modelo"})
@@ -264,6 +307,48 @@ class ModelAPITests(APITestCase):
         self.assert_problem(duplicate, 409)
         self.assertEqual(other_response.status_code, 201, other_response.content.decode())
         self.assertEqual(ModelVersion.objects.count(), 2)
+
+    @override_settings(DATASET_VERSION_ALLOWED_S3_BUCKETS={"biogestor-seed"})
+    def test_rejects_explicit_duplicate_number_and_label(self):
+        model = Model.objects.create(**PAYLOAD)
+        dataset = Dataset.objects.create(name="Entrenamiento", type=Dataset.DatasetType.AUDIO)
+        snapshot = DatasetVersion.objects.create(
+            dataset=dataset,
+            version_number=1,
+            version_label="dataset-v1",
+            storage_uri="s3://biogestor-seed/audio/v1/manifest.json",
+            checksum=CHECKSUM,
+            created_by=self.admin,
+        )
+        url = reverse("model-version-list", args=[model.pk])
+        base = {
+            "artifact_uri": "https://huggingface.co/example/model",
+            "checksum": CHECKSUM,
+            "dataset_usages": [
+                {"dataset_version_id": str(snapshot.pk), "usage_type": "training"}
+            ],
+        }
+
+        first = self.client.post(
+            url,
+            {**base, "version_number": 7, "version_label": "revision-7"},
+            format="json",
+        )
+        duplicate_number = self.client.post(
+            url,
+            {**base, "version_number": 7, "version_label": "revision-otra"},
+            format="json",
+        )
+        duplicate_label = self.client.post(
+            url,
+            {**base, "version_number": 8, "version_label": "revision-7"},
+            format="json",
+        )
+
+        self.assertEqual(first.status_code, 201, first.content.decode())
+        self.assert_problem(duplicate_number, 409)
+        self.assert_problem(duplicate_label, 409)
+        self.assertEqual(ModelVersion.objects.count(), 1)
 
     @override_settings(DATASET_VERSION_ALLOWED_S3_BUCKETS={"biogestor-seed"})
     def test_rejects_empty_label_and_missing_identifier(self):
@@ -351,6 +436,10 @@ class ModelAPITests(APITestCase):
             (
                 "/artifact_uri",
                 {"artifact_uri": "javascript:alert(1)"},
+            ),
+            (
+                "/version_label",
+                {"version_label": "revision\0"},
             ),
             (
                 "/dataset_usages",

@@ -365,6 +365,10 @@ class DatasetVersionLabelMigrationTests(TransactionTestCase):
             (3, None),
             (4, "revision"),
             (5, "revision"),
+            (6, "x" * 100),
+            (7, "x" * 100),
+            (8, f"{'x' * 98}_2"),
+            (9, None),
         ):
             version = DatasetVersion.objects.create(
                 dataset=dataset,
@@ -411,12 +415,23 @@ class DatasetVersionLabelMigrationTests(TransactionTestCase):
                 3: "v3_2",
                 4: "revision_2",
                 5: "revision_3",
+                6: "x" * 100,
+                7: f"{'x' * 98}_3",
+                8: f"{'x' * 98}_2",
+                9: "v9",
             },
         )
         self.assertEqual(
             DatasetVersion.objects.get(dataset_id=self.other_dataset_id).version_label,
             "v1",
         )
+        migrated_labels = list(
+            DatasetVersion.objects.filter(dataset_id=self.dataset_id).values_list(
+                "version_label", flat=True
+            )
+        )
+        self.assertEqual(len(migrated_labels), len(set(migrated_labels)))
+        self.assertTrue(all(len(label) <= 100 for label in migrated_labels))
 
         for number, version_id in self.reference_ids.items():
             version = DatasetVersion.objects.get(pk=version_id)
@@ -477,6 +492,10 @@ class ModelVersionLabelMigrationTests(TransactionTestCase):
             (2, "1.0.0"),
             (3, None),
             (4, "v3"),
+            (5, "y" * 100),
+            (6, "y" * 100),
+            (7, f"{'y' * 98}_2"),
+            (8, None),
         ):
             with transaction.atomic():
                 version = ModelVersion.objects.create(
@@ -536,6 +555,10 @@ class ModelVersionLabelMigrationTests(TransactionTestCase):
                 2: "1.0.0_2",
                 3: "v3_2",
                 4: "v3",
+                5: "y" * 100,
+                6: f"{'y' * 98}_3",
+                7: f"{'y' * 98}_2",
+                8: "v8",
             },
         )
         self.assertEqual(
@@ -559,3 +582,10 @@ class ModelVersionLabelMigrationTests(TransactionTestCase):
             ).count(),
             1,
         )
+        migrated_labels = list(
+            ModelVersion.objects.filter(model_id=self.model_id).values_list(
+                "version_label", flat=True
+            )
+        )
+        self.assertEqual(len(migrated_labels), len(set(migrated_labels)))
+        self.assertTrue(all(len(label) <= 100 for label in migrated_labels))

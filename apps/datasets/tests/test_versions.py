@@ -173,6 +173,32 @@ class DatasetVersionTests(APITestCase):
         self.assertEqual(version.version_number, 4)
         self.assertEqual(version.version_label, "v4")
 
+    def test_legacy_number_payload_uses_available_label_suffix(self):
+        first = self.register(
+            self.dataset,
+            number=1,
+            version_number=1,
+            version_label="v7",
+        )
+        second = self.register(
+            self.dataset,
+            number=2,
+            version_number=2,
+            version_label="v7_2",
+        )
+        derived = self.register(
+            self.dataset,
+            number=7,
+            version_number=7,
+        )
+
+        self.assertEqual(first.status_code, 201, first.content.decode())
+        self.assertEqual(second.status_code, 201, second.content.decode())
+        self.assertEqual(derived.status_code, 201, derived.content.decode())
+        version = DatasetVersion.objects.get(pk=derived.json()["id"])
+        self.assertEqual(version.version_number, 7)
+        self.assertEqual(version.version_label, "v7_3")
+
     def test_accepts_explicit_number_and_label(self):
         response = self.register(
             self.dataset,
@@ -220,6 +246,31 @@ class DatasetVersionTests(APITestCase):
         self.assert_problem(duplicate, 409, "CONFLICT")
         self.assertEqual(other.status_code, 201, other.content.decode())
         self.assertEqual(DatasetVersion.objects.count(), 2)
+
+    def test_rejects_explicit_duplicate_number_and_label(self):
+        first = self.register(
+            self.dataset,
+            number=7,
+            version_number=7,
+            version_label="revision-7",
+        )
+        duplicate_number = self.register(
+            self.dataset,
+            number=7,
+            version_number=7,
+            version_label="revision-otra",
+        )
+        duplicate_label = self.register(
+            self.dataset,
+            number=8,
+            version_number=8,
+            version_label="revision-7",
+        )
+
+        self.assertEqual(first.status_code, 201, first.content.decode())
+        self.assert_problem(duplicate_number, 409, "CONFLICT")
+        self.assert_problem(duplicate_label, 409, "CONFLICT")
+        self.assertEqual(DatasetVersion.objects.count(), 1)
 
     def test_labels_are_case_sensitive_and_long_labels_are_rejected(self):
         lower = self.register(
@@ -293,6 +344,7 @@ class DatasetVersionTests(APITestCase):
             "referencia con consulta": {"storage_uri": f"{uri}?token=ficticio"},
             "esquema inseguro": {"storage_uri": "javascript:alert(1)"},
             "credenciales HTTPS": {"storage_uri": "https://user:password@example.com/data"},
+            "etiqueta con carácter nulo": {"version_label": "revision\0"},
             "checksum inválido": {"checksum": CHECKSUM.upper()},
             "metadata que no es un objeto": {"metadata": ["archivo"]},
             "metadata con carácter nulo": {"metadata": {"paths": ["archivo\0.json"]}},

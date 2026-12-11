@@ -18,8 +18,25 @@ VERSION_LABEL_PATTERN = r"(?s)\A\S(?:.*\S)?\Z"
 
 
 def validate_version_label(value):
-    if not isinstance(value, str) or not re.fullmatch(VERSION_LABEL_PATTERN, value):
+    if (
+        not isinstance(value, str)
+        or "\0" in value
+        or not re.fullmatch(VERSION_LABEL_PATTERN, value)
+    ):
         raise ValidationError("La etiqueta de versión no puede estar vacía.")
+
+
+def available_version_label(reserved, base, max_length=100):
+    if base not in reserved:
+        return base
+
+    index = 2
+    while True:
+        suffix = f"_{index}"
+        candidate = f"{base[: max_length - len(suffix)]}{suffix}"
+        if candidate not in reserved:
+            return candidate
+        index += 1
 
 
 def _validate_s3_uri(value):

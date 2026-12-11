@@ -6,10 +6,12 @@ def _available_label(reserved, base):
         return base
 
     index = 2
-    candidate = f"{base}_{index}"
+    suffix = f"_{index}"
+    candidate = f"{base[: 100 - len(suffix)]}{suffix}"
     while candidate in reserved:
         index += 1
-        candidate = f"{base}_{index}"
+        suffix = f"_{index}"
+        candidate = f"{base[: 100 - len(suffix)]}{suffix}"
     return candidate
 
 

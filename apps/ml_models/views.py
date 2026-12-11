@@ -16,7 +16,7 @@ from rest_framework.response import Response
 from apps.core.pagination import keyset_page
 from apps.core.problems import ProblemDetailsMixin
 from apps.datasets.models import Dataset, DatasetVersion
-from apps.datasets.validators import validate_storage_uri
+from apps.datasets.validators import available_version_label, validate_storage_uri
 from apps.datasets.views import _parse_dataset_id
 from apps.users.authentication import get_profile
 from apps.users.models import User
@@ -191,7 +191,15 @@ class ModelVersionListView(ModelAPIView):
                         )
                     values["version_number"] = maximum + 1
                 if "version_label" not in values:
-                    values["version_label"] = f"v{values['version_number']}"
+                    reserved_labels = set(
+                        ModelVersion.objects.filter(model=model).values_list(
+                            "version_label", flat=True
+                        )
+                    )
+                    values["version_label"] = available_version_label(
+                        reserved_labels,
+                        f"v{values['version_number']}",
+                    )
                 try:
                     validate_storage_uri(values["artifact_uri"], values["version_number"])
                 except DjangoValidationError as error:
