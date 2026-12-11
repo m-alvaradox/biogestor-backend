@@ -302,6 +302,7 @@ class DatasetVersionSerializer(serializers.ModelSerializer):
     dataset_id = serializers.IntegerField(read_only=True)
     created_by_id = serializers.IntegerField(read_only=True)
     created_at = serializers.SerializerMethodField()
+    has_links = serializers.BooleanField(read_only=True, default=False)
 
     class Meta:
         model = DatasetVersion
@@ -315,6 +316,7 @@ class DatasetVersionSerializer(serializers.ModelSerializer):
             "metadata",
             "created_by_id",
             "created_at",
+            "has_links",
         ]
 
     def get_created_at(self, version):

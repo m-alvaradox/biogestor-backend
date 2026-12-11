@@ -4,7 +4,7 @@ from uuid import UUID
 from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, connection, transaction
-from django.db.models import Max, ProtectedError
+from django.db.models import Exists, Max, OuterRef, ProtectedError
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
 from rest_framework import status
@@ -18,6 +18,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.core.problems import ChecksumValidationError
+from apps.ml_models.models import ModelVersionDatasetVersion
 from apps.users.authentication import PlatformJWTAuthentication, get_profile
 from apps.users.permissions import HasRolePermission, Operation, Resource
 
@@ -175,12 +176,19 @@ class DatasetVersionAPIView(DatasetVersionProblemMixin, APIView):
     parser_classes = [JSONParser]
     renderer_classes = [JSONRenderer]
 
+    def version_queryset(self):
+        return DatasetVersion.objects.annotate(
+            has_links=Exists(
+                ModelVersionDatasetVersion.objects.filter(dataset_version_id=OuterRef("pk"))
+            )
+        )
+
 
 class DatasetVersionListView(DatasetVersionAPIView):
     def get(self, request, dataset_id):
         dataset = get_object_or_404(Dataset, pk=_parse_dataset_id(dataset_id))
         page, next_cursor = paginate_dataset_versions(
-            dataset.versions.all(), request.query_params, dataset.pk
+            self.version_queryset().filter(dataset=dataset), request.query_params, dataset.pk
         )
         items = DatasetVersionSerializer(page, many=True).data
         return Response({"items": items, "next_cursor": next_cursor})
@@ -250,10 +258,27 @@ class DatasetVersionListView(DatasetVersionAPIView):
 
 
 class DatasetVersionDetailView(DatasetVersionAPIView):
+    problem_conflict_title = None
+
     def get(self, request, dataset_id, dataset_version_id):
         version = get_object_or_404(
-            DatasetVersion,
+            self.version_queryset(),
             dataset_id=_parse_dataset_id(dataset_id),
             pk=_parse_version_id(dataset_version_id),
         )
         return Response(DatasetVersionSerializer(version).data)
+
+    def delete(self, request, dataset_id, dataset_version_id):
+        try:
+            with transaction.atomic():
+                version = get_object_or_404(
+                    DatasetVersion.objects.select_for_update(),
+                    dataset_id=_parse_dataset_id(dataset_id),
+                    pk=_parse_version_id(dataset_version_id),
+                )
+                version.delete()
+        except ProtectedError as error:
+            raise DatasetVersionConflict(
+                "La versión del dataset tiene vínculos registrados."
+            ) from error
+        return Response(status=status.HTTP_204_NO_CONTENT)

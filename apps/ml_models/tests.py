@@ -1107,6 +1107,15 @@ class ModelAPITests(APITestCase):
             )
 
         self.assert_problem(self.client.delete(self.detail_url(model.pk)), 409)
+        self.assert_problem(
+            self.client.delete(reverse("model-version-detail", args=[model.pk, version.pk])),
+            409,
+        )
+        snapshot_url = reverse("dataset-version-detail", args=[dataset.pk, snapshot.pk])
+        self.assertTrue(self.client.get(snapshot_url).json()["has_links"])
+        versions = self.client.get(reverse("dataset-version-list", args=[dataset.pk])).json()
+        self.assertTrue(versions["items"][0]["has_links"])
+        self.assert_problem(self.client.delete(snapshot_url), 409)
 
         self.assertEqual(list(version.dataset_versions.all()), [snapshot])
         self.assertTrue(Model.objects.filter(pk=model.pk).exists())
@@ -1117,6 +1126,30 @@ class ModelAPITests(APITestCase):
             ModelVersionDatasetVersion.objects.create(
                 model_version=version, dataset_version=snapshot, usage_type="validation"
             )
+
+    def test_deletes_an_unlinked_model_version_without_deleting_the_model(self):
+        model = Model.objects.create(**PAYLOAD)
+        other = Model.objects.create(**{**PAYLOAD, "slug": "other-model"})
+        # Simulate an unlinked historical row inside the test transaction.
+        version = ModelVersion.objects.create(
+            model=model,
+            version_number=1,
+            version_label="histórica",
+            artifact_uri="https://example.org/modelo",
+            status_entry_id=MODEL_STATUS_IDS["experimental"],
+            created_by=self.admin,
+        )
+        url = reverse("model-version-detail", args=[model.pk, version.pk])
+        wrong_parent = reverse("model-version-detail", args=[other.pk, version.pk])
+
+        self.assert_problem(self.client.delete(wrong_parent), 404)
+        self.authenticate(self.reader)
+        self.assert_problem(self.client.delete(url), 403)
+        self.authenticate(self.admin)
+        self.assertEqual(self.client.delete(url).status_code, 204)
+        self.assert_problem(self.client.delete(url), 404)
+        self.assertFalse(ModelVersion.objects.filter(pk=version.pk).exists())
+        self.assertTrue(Model.objects.filter(pk=model.pk).exists())
 
     def test_rejects_invalid_payloads_without_creating_models(self):
         cases = [

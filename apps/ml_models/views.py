@@ -236,7 +236,8 @@ class ModelVersionListView(ModelAPIView):
                     raise ValidationError({"artifact_uri": error.messages}) from error
                 snapshot_ids = {usage["dataset_version_id"] for usage in usages}
                 existing_ids = set(
-                    DatasetVersion.objects.filter(pk__in=snapshot_ids)
+                    DatasetVersion.objects.select_for_update()
+                    .filter(pk__in=snapshot_ids)
                     .order_by("pk")
                     .values_list("pk", flat=True)
                 )
@@ -282,6 +283,19 @@ class ModelVersionDetailView(ModelAPIView):
             pk=_parse_uuid(model_version_id, field="model_version_id"),
         )
         return Response(ModelVersionSerializer(version).data)
+
+    def delete(self, request, model_id, model_version_id):
+        try:
+            with transaction.atomic():
+                version = get_object_or_404(
+                    ModelVersion.objects.select_for_update(),
+                    model_id=_parse_uuid(model_id),
+                    pk=_parse_uuid(model_version_id, field="model_version_id"),
+                )
+                version.delete()
+        except ProtectedError as error:
+            raise ModelConflict("La versión del modelo tiene vínculos registrados.") from error
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class DatasetLinkedModelListView(ModelAPIView):

@@ -105,6 +105,7 @@ class DatasetVersionTests(APITestCase):
                 "metadata": {},
                 "created_by_id": self.admin.pk,
                 "created_at": created_at.replace("+00:00", "Z"),
+                "has_links": False,
             },
         )
         location = response["Location"]
@@ -113,7 +114,27 @@ class DatasetVersionTests(APITestCase):
         self.assertEqual(detail.status_code, 200)
         self.assertEqual(detail.json(), body)
         self.assertEqual(self.client.patch(location, {}, format="json").status_code, 405)
-        self.assertEqual(self.client.delete(location).status_code, 405)
+
+    @override_settings(DEBUG=False)
+    def test_deletes_only_the_requested_unlinked_version_with_permission(self):
+        first = self.register(self.dataset, number=1)
+        second = self.register(self.dataset, number=2)
+        version_id = first.json()["id"]
+        url = first["Location"]
+
+        self.assert_problem(
+            self.client.delete(self.versions_url(self.other_dataset.pk, version_id)),
+            404,
+            "NOT_FOUND",
+        )
+        self.authenticate_as(self.reader)
+        self.assertEqual(self.client.delete(url).status_code, 403)
+        self.authenticate_as(self.admin)
+        self.assertEqual(self.client.delete(url).status_code, 204)
+        self.assertEqual(self.client.delete(url).status_code, 404)
+        self.assertFalse(DatasetVersion.objects.filter(pk=version_id).exists())
+        self.assertTrue(DatasetVersion.objects.filter(pk=second.json()["id"]).exists())
+        self.assertTrue(Dataset.objects.filter(pk=self.dataset.pk).exists())
 
     def test_accepts_missing_null_and_valid_checksums(self):
         omitted = self.register(
