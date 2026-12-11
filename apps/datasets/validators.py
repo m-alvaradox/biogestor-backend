@@ -2,6 +2,7 @@
 
 import json
 import re
+from datetime import date, datetime
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 
@@ -174,3 +175,30 @@ def validate_dataset_metadata(value):
                 pending.append(nested_value)
         elif isinstance(item, (list, tuple)):
             pending.extend(item)
+
+
+def validate_temporal_metadata(metadata, types):
+    if not isinstance(types, dict):
+        raise ValidationError("metadata_types debe ser un objeto JSON.")
+
+    for key, kind in types.items():
+        value = metadata.get(key) if isinstance(metadata, dict) else None
+        if kind not in ("date", "datetime") or not isinstance(value, str):
+            raise ValidationError(f"Indica un tipo temporal y un valor de texto para «{key}».")
+
+        try:
+            if kind == "date" and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+                date.fromisoformat(value)
+                continue
+            if kind == "datetime" and re.fullmatch(
+                r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}"
+                r"(?::[0-9]{2}(?:\.[0-9]{1,6})?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
+                value,
+            ):
+                datetime.fromisoformat(value)
+                continue
+        except ValueError:
+            pass
+
+        format_hint = "AAAA-MM-DD" if kind == "date" else "ISO 8601 con desfase horario o Z"
+        raise ValidationError(f"«{key}» debe tener un valor válido en formato {format_hint}.")

@@ -255,6 +255,52 @@ class DatasetListEndpointTests(AuthenticatedAPITestCase):
         )
         self.assertEqual(dataset.file_count, 25)
 
+    def test_creates_typed_dates_without_reinterpreting_legacy_json(self):
+        metadata = {
+            "capture": "2024-02-29",
+            "recorded": "2024-02-29T15:45:37.123456-05:00",
+            "legacy": "2024-02-29",
+            "nested": {"date": "2024-02-29"},
+        }
+        types = {"capture": "date", "recorded": "datetime"}
+        response = self.client.post(
+            self.url,
+            {"name": "Fechas", "type": "audio", "metadata": metadata, "metadata_types": types},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        dataset = Dataset.objects.get(pk=response.json()["id"])
+        detail = self.client.get(reverse("dataset-detail", args=[dataset.pk])).json()
+        self.assertEqual(detail["metadata"], metadata)
+        self.assertEqual(detail["metadata_types"], types)
+
+    def test_rejects_invalid_temporal_metadata(self):
+        for metadata, types in [
+            ({"field": "2026-02-29"}, {"field": "date"}),
+            ({"field": "20240229"}, {"field": "date"}),
+            ({"field": "2024-02-29T15:45"}, {"field": "datetime"}),
+            ({"field": "2024-02-29T15:45+05:60"}, {"field": "datetime"}),
+            ({"field": "2024-02-29T24:00Z"}, {"field": "datetime"}),
+            ({"field": "2024-02-29"}, {"field": "number"}),
+            ({"field": None}, {"field": "date"}),
+            ({}, {"field": "date"}),
+            ({}, []),
+        ]:
+            with self.subTest(metadata=metadata, types=types):
+                response = self.client.post(
+                    self.url,
+                    {
+                        "name": "Fecha inválida",
+                        "type": "audio",
+                        "metadata": metadata,
+                        "metadata_types": types,
+                    },
+                    format="json",
+                )
+                self.assertEqual(response.status_code, 400, response.content.decode())
+                self.assertIn("metadata_types", response.json())
+
     def test_creates_dataset_with_https_storage_uri(self):
         response = self.client.post(
             self.url,
@@ -715,6 +761,7 @@ class DatasetDetailEndpointTests(AuthenticatedAPITestCase):
                 "created_at",
                 "description",
                 "metadata",
+                "metadata_types",
                 "storage_uri",
                 "species",
                 "farm",
@@ -844,6 +891,24 @@ class DatasetDetailEndpointTests(AuthenticatedAPITestCase):
         self.assertEqual(response.status_code, 200, response.content.decode())
         dataset.refresh_from_db()
         self.assertEqual(dataset.metadata, metadata)
+
+    def test_patch_types_and_prunes_deleted_metadata_keys_for_legacy_clients(self):
+        metadata = {"capture": "2024-02-29", "recorded": "2024-02-29T15:45Z", "legacy": "001"}
+        dataset = create_dataset("Dataset con fechas", metadata=metadata)
+        response = self.client.patch(
+            self.url(dataset.pk),
+            {"metadata_types": {"capture": "date", "recorded": "datetime"}},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        self.assertEqual(response.json()["metadata"], metadata)
+
+        metadata.pop("recorded")
+        response = self.client.patch(self.url(dataset.pk), {"metadata": metadata}, format="json")
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        dataset.refresh_from_db()
+        self.assertEqual(dataset.metadata, metadata)
+        self.assertEqual(dataset.metadata_types, {"capture": "date"})
 
     def test_patch_replaces_metadata_and_returns_result(self):
         dataset = create_dataset(

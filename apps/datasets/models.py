@@ -15,6 +15,7 @@ from .validators import (
     validate_dataset_metadata,
     validate_metadata_object,
     validate_storage_uri,
+    validate_temporal_metadata,
     validate_version_label,
 )
 
@@ -77,6 +78,7 @@ class Dataset(models.Model):
     # Prototype detail view: metadata
     description = models.TextField(blank=True, null=True)
     metadata = models.JSONField(default=dict, blank=True, validators=[validate_dataset_metadata])
+    metadata_types = models.JSONField(default=dict, blank=True)
     storage_uri = models.CharField(
         max_length=2048,
         blank=True,
@@ -124,6 +126,10 @@ class Dataset(models.Model):
         super().clean()
         if not self.type and not self.type_entry_id:
             raise ValidationError({"type": "Indica un tipo de dataset."})
+        try:
+            validate_temporal_metadata(self.metadata, self.metadata_types)
+        except ValidationError as error:
+            raise ValidationError({"metadata_types": error.messages}) from error
 
 
 class DatasetVersion(models.Model):

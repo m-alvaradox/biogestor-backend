@@ -85,6 +85,7 @@ class DatasetCreateSerializer(serializers.ModelSerializer):
         validators=[validate_storage_uri],
     )
     metadata = serializers.JSONField(required=False, validators=[validate_dataset_metadata])
+    metadata_types = serializers.JSONField(required=False)
 
     class Meta:
         model = Dataset
@@ -101,6 +102,7 @@ class DatasetCreateSerializer(serializers.ModelSerializer):
             "created_at",
             "description",
             "metadata",
+            "metadata_types",
             "storage_uri",
             "species",
             "farm",
@@ -126,6 +128,13 @@ class DatasetCreateSerializer(serializers.ModelSerializer):
             attrs["status"] = Dataset.Status.ACTIVE
         self.resolve_label(attrs, "type", CatalogEntry.Category.DATASET_TYPE)
         self.resolve_label(attrs, "status", CatalogEntry.Category.DATASET_STATUS)
+
+        if self.instance is not None and "metadata" in attrs and "metadata_types" not in attrs:
+            attrs["metadata_types"] = {
+                key: kind
+                for key, kind in self.instance.metadata_types.items()
+                if key in attrs["metadata"]
+            }
 
         storage_uri_present = "storage_uri" in self.initial_data
         nested_storage = self.initial_data.get("storage")
@@ -209,6 +218,7 @@ class DatasetDetailSerializer(DatasetListSerializer):
         fields = DatasetListSerializer.Meta.fields + [
             "description",
             "metadata",
+            "metadata_types",
             "storage_uri",
             "species",
             "farm",
