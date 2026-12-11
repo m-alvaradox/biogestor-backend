@@ -245,6 +245,63 @@ class DatasetListEndpointTests(AuthenticatedAPITestCase):
         self.assertEqual(dataset.storage_uri, "s3://biogestor-data/audio/batch-002/")
         self.assertEqual(dataset.s3_uri, dataset.storage_uri)
 
+    def test_accepts_https_ipv4_and_ipv6_hosts(self):
+        references = [
+            "https://127.0.0.1/data",
+            "https://[2001:db8::1]/data",
+        ]
+
+        for storage_uri in references:
+            with self.subTest(storage_uri=storage_uri):
+                response = self.client.post(
+                    self.url,
+                    {"name": "Referencia IP", "type": "other", "storage_uri": storage_uri},
+                    format="json",
+                )
+
+                self.assertEqual(response.status_code, 201, response.content.decode())
+                dataset = Dataset.objects.get(pk=response.json()["id"])
+                self.assertEqual(dataset.storage_uri, storage_uri)
+
+    def test_accepts_https_reference_over_previous_s3_uri_limit(self):
+        storage_uri = f"https://example.org/{'a' * 1400}"
+
+        response = self.client.post(
+            self.url,
+            {"name": "Referencia larga", "type": "other", "storage_uri": storage_uri},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        dataset = Dataset.objects.get(pk=response.json()["id"])
+        self.assertEqual(dataset.storage_uri, storage_uri)
+        self.assertEqual(dataset.s3_uri, storage_uri)
+        self.assertEqual(response.json()["storage"]["s3_uri"], storage_uri)
+
+    def test_rejects_reference_over_2048_characters_in_both_formats(self):
+        storage_uri = f"https://example.org/{'a' * 2048}"
+
+        flat = self.client.post(
+            self.url,
+            {"name": "Referencia plana larga", "type": "other", "storage_uri": storage_uri},
+            format="json",
+        )
+        alias = self.client.post(
+            self.url,
+            {
+                "name": "Referencia alias larga",
+                "type": "other",
+                "storage": {"s3_uri": storage_uri},
+            },
+            format="json",
+        )
+
+        self.assertEqual(flat.status_code, 400)
+        self.assertIn("storage_uri", flat.json())
+        self.assertEqual(alias.status_code, 400)
+        self.assertIn("s3_uri", alias.json()["storage"])
+        self.assertEqual(Dataset.objects.count(), 0)
+
     def test_rejects_conflicting_storage_uri_formats(self):
         response = self.client.post(
             self.url,
@@ -261,20 +318,50 @@ class DatasetListEndpointTests(AuthenticatedAPITestCase):
         self.assertIn("storage_uri", response.json())
         self.assertEqual(Dataset.objects.count(), 0)
 
+    def test_patch_rejects_conflicting_storage_uri_formats_without_changes(self):
+        dataset = create_dataset(
+            "Referencia original",
+            storage_uri="https://example.org/original",
+            s3_uri="https://example.org/original",
+        )
+
+        response = self.client.patch(
+            reverse("dataset-detail", args=[dataset.pk]),
+            {
+                "storage_uri": "https://example.org/one",
+                "storage": {"s3_uri": "https://example.org/two"},
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("storage_uri", response.json())
+        dataset.refresh_from_db()
+        self.assertEqual(dataset.storage_uri, "https://example.org/original")
+        self.assertEqual(dataset.s3_uri, dataset.storage_uri)
+
     def test_rejects_invalid_external_references(self):
         invalid_references = [
             "http://example.com/data",
             "javascript:alert(1)",
             "data:text/plain,test",
             "file:///tmp/data",
+            "https:///example.org",
+            "https://@example.org/x",
             "https://user:password@example.com/data",
+            "https://example.org:65536/x",
+            "https://example.org\\data",
+            "https://example.org/a b",
+            " https://example.org/x ",
             "https:///missing-host",
+            "https://999.999.999.999/x",
             "s3://bucket",
             "s3://bucket/key?token=value",
         ]
 
         for storage_uri in invalid_references:
             with self.subTest(storage_uri=storage_uri):
+                count_before = Dataset.objects.count()
                 response = self.client.post(
                     self.url,
                     {"name": "Referencia inválida", "type": "other", "storage_uri": storage_uri},
@@ -283,7 +370,43 @@ class DatasetListEndpointTests(AuthenticatedAPITestCase):
 
                 self.assertEqual(response.status_code, 400)
                 self.assertIn("storage_uri", response.json())
-                self.assertEqual(Dataset.objects.count(), 0)
+                self.assertEqual(Dataset.objects.count(), count_before)
+
+    def test_patch_accepts_https_reference_over_previous_s3_uri_limit(self):
+        dataset = create_dataset("Referencia larga")
+        storage_uri = f"https://example.org/{'a' * 1400}"
+
+        response = self.client.patch(
+            reverse("dataset-detail", args=[dataset.pk]),
+            {"storage": {"s3_uri": storage_uri}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        dataset.refresh_from_db()
+        self.assertEqual(dataset.storage_uri, storage_uri)
+        self.assertEqual(dataset.s3_uri, storage_uri)
+        self.assertEqual(response.json()["storage"]["s3_uri"], storage_uri)
+
+    def test_patch_rejects_reference_over_2048_characters(self):
+        dataset = create_dataset(
+            "Referencia larga",
+            storage_uri="https://example.org/original",
+            s3_uri="https://example.org/original",
+        )
+        storage_uri = f"https://example.org/{'a' * 2048}"
+
+        response = self.client.patch(
+            reverse("dataset-detail", args=[dataset.pk]),
+            {"storage_uri": storage_uri},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("storage_uri", response.json())
+        dataset.refresh_from_db()
+        self.assertEqual(dataset.storage_uri, "https://example.org/original")
+        self.assertEqual(dataset.s3_uri, dataset.storage_uri)
 
     def test_rejects_invalid_metadata_as_a_field_error(self):
         payloads = [
@@ -852,6 +975,73 @@ class DatasetDetailEndpointTests(AuthenticatedAPITestCase):
         self.assertEqual(dataset.file_format, ".CSV")
         self.assertEqual(dataset.size_bytes, 1500)
         self.assertEqual(dataset.file_count, 8)
+
+    def test_patch_clears_storage_uri_using_legacy_alias(self):
+        dataset = create_dataset(
+            "Dataset con referencia",
+            storage_uri="https://example.org/original",
+            s3_uri="https://example.org/original",
+            file_format=".CSV",
+            size_bytes=1500,
+            file_count=8,
+        )
+
+        response = self.client.patch(
+            self.url(dataset.pk),
+            {"storage": {"s3_uri": None}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        dataset.refresh_from_db()
+        self.assertIsNone(dataset.storage_uri)
+        self.assertIsNone(dataset.s3_uri)
+        self.assertEqual(dataset.file_format, ".CSV")
+        self.assertEqual(dataset.size_bytes, 1500)
+        self.assertEqual(dataset.file_count, 8)
+
+    def test_patch_legacy_invalid_reference_by_alias_and_preserves_storage_fields(self):
+        dataset = create_dataset(
+            "Dataset histórico",
+            storage_uri="http://legacy.example/data",
+            s3_uri="http://legacy.example/data",
+            file_format=".CSV",
+            size_bytes=1500,
+            file_count=8,
+        )
+
+        response = self.client.patch(
+            self.url(dataset.pk),
+            {"storage": {"s3_uri": "https://example.org/replacement"}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        dataset.refresh_from_db()
+        self.assertEqual(dataset.storage_uri, "https://example.org/replacement")
+        self.assertEqual(dataset.s3_uri, dataset.storage_uri)
+        self.assertEqual(dataset.file_format, ".CSV")
+        self.assertEqual(dataset.size_bytes, 1500)
+        self.assertEqual(dataset.file_count, 8)
+
+    def test_patch_rejects_invalid_replacement_for_legacy_reference(self):
+        dataset = create_dataset(
+            "Dataset histórico",
+            storage_uri="http://legacy.example/data",
+            s3_uri="http://legacy.example/data",
+        )
+
+        response = self.client.patch(
+            self.url(dataset.pk),
+            {"storage_uri": "javascript:alert(1)"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("storage_uri", response.json())
+        dataset.refresh_from_db()
+        self.assertEqual(dataset.storage_uri, "http://legacy.example/data")
+        self.assertEqual(dataset.s3_uri, dataset.storage_uri)
 
     def test_patch_preserves_storage_uri_when_omitted(self):
         dataset = create_dataset(

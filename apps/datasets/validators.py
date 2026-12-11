@@ -68,12 +68,17 @@ def _validate_https_uri(value):
         raise ValidationError("La referencia HTTPS no es válida.")
 
     hostname = parsed.hostname.rstrip(".")
+    if not hostname:
+        raise ValidationError("La referencia HTTPS no es válida.")
+
     try:
         ip_address(hostname)
     except ValueError:
         labels = hostname.split(".")
         if (
             len(labels) < 2
+            or len(labels) == 4
+            and all(label.isdigit() for label in labels)
             or any(
                 not label
                 or len(label) > 63

@@ -29,6 +29,8 @@ class DatasetStorageSerializer(serializers.ModelSerializer):
         source="storage_uri",
         required=False,
         allow_null=True,
+        max_length=2048,
+        trim_whitespace=False,
         validators=[validate_storage_uri],
     )
 
@@ -54,6 +56,8 @@ class DatasetCreateSerializer(serializers.ModelSerializer):
     storage_uri = serializers.CharField(
         required=False,
         allow_null=True,
+        max_length=2048,
+        trim_whitespace=False,
         validators=[validate_storage_uri],
     )
     metadata = serializers.JSONField(required=False, validators=[validate_dataset_metadata])
@@ -153,11 +157,15 @@ class DatasetDetailSerializer(DatasetListSerializer):
 
 class DatasetUpdateSerializer(DatasetCreateSerializer):
     def update(self, instance, validated_data):
+        reference_unchanged = "storage_uri" not in validated_data and "s3_uri" not in validated_data
+
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
 
         try:
-            instance.full_clean()
+            instance.full_clean(
+                exclude={"storage_uri", "s3_uri"} if reference_unchanged else None
+            )
         except DjangoValidationError as error:
             if hasattr(error, "message_dict"):
                 raise serializers.ValidationError(error.message_dict) from error

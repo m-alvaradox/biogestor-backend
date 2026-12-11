@@ -72,7 +72,7 @@ class Dataset(models.Model):
     type_metadata = models.JSONField(null=True, blank=True)
 
     # Prototype detail view: storage
-    s3_uri = models.CharField(max_length=1024, blank=True, null=True)
+    s3_uri = models.CharField(max_length=2048, blank=True, null=True)
     file_format = models.CharField(max_length=30, blank=True, null=True)
     size_bytes = models.PositiveBigIntegerField(null=True, blank=True)
     file_count = models.PositiveIntegerField(null=True, blank=True)

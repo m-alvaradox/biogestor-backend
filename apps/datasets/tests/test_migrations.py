@@ -1,10 +1,13 @@
 from datetime import date
 
+from django.contrib.auth import get_user_model
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
-from django.test import TransactionTestCase
+from django.test import TransactionTestCase, override_settings
+from rest_framework.test import APIClient
 
 from apps.datasets.serializers import DatasetUpdateSerializer
+from apps.users.models import User
 
 
 class DatasetHistoricalMetadataMigrationTests(TransactionTestCase):
@@ -271,3 +274,66 @@ class DatasetStorageUriMigrationTests(TransactionTestCase):
             Dataset.objects.filter(storage_uri="https://example.com/dataset").count(),
             2,
         )
+
+
+@override_settings(DEBUG=True)
+class DatasetS3UriLengthMigrationTests(TransactionTestCase):
+    migrate_from = ("datasets", "0009_dataset_s3_uri_unique_for_s3")
+    migrate_to = ("datasets", "0010_alter_dataset_s3_uri")
+
+    def setUp(self):
+        super().setUp()
+        executor = MigrationExecutor(connection)
+        executor.migrate([self.migrate_from])
+        old_apps = executor.loader.project_state([self.migrate_from]).apps
+        Dataset = old_apps.get_model("datasets", "Dataset")
+
+        self.dataset = Dataset.objects.create(
+            name="Referencia histórica inválida",
+            type="other",
+            storage_uri="http://legacy.example/data",
+            s3_uri="http://legacy.example/data",
+            metadata={"preserved": True},
+            file_format=".CSV",
+            size_bytes=1500,
+            file_count=8,
+        )
+
+        executor = MigrationExecutor(connection)
+        executor.migrate([self.migrate_to])
+        self.apps = executor.loader.project_state([self.migrate_to]).apps
+        account = get_user_model().objects.create_user(username="migration-api-tester")
+        User.objects.create(
+            name="Migration API Tester",
+            email="migration-api-tester@example.com",
+            role=User.UserRole.ADMINISTRATOR,
+            account=account,
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(user=account)
+
+    def tearDown(self):
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())
+        super().tearDown()
+
+    def test_patch_omitting_reference_preserves_historical_values(self):
+        Dataset = self.apps.get_model("datasets", "Dataset")
+        dataset = Dataset.objects.get(pk=self.dataset.pk)
+        expected_reference = dataset.storage_uri
+
+        response = self.client.patch(
+            f"/api/v1/datasets/{dataset.pk}/",
+            {"name": "Nombre actualizado", "metadata": {"preserved": False}},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.content.decode())
+
+        dataset.refresh_from_db()
+        self.assertEqual(dataset.name, "Nombre actualizado")
+        self.assertEqual(dataset.storage_uri, expected_reference)
+        self.assertEqual(dataset.s3_uri, expected_reference)
+        self.assertEqual(dataset.metadata, {"preserved": False})
+        self.assertEqual(dataset.file_format, ".CSV")
+        self.assertEqual(dataset.size_bytes, 1500)
+        self.assertEqual(dataset.file_count, 8)
