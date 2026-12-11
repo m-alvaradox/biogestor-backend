@@ -110,7 +110,12 @@ class DatasetVersion(models.Model):
         validators=[validate_version_label],
     )
     storage_uri = models.CharField(max_length=2048)
-    checksum = models.CharField(max_length=64, validators=[validate_checksum])
+    checksum = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+        validators=[validate_checksum],
+    )
     metadata = models.JSONField(default=dict, blank=True)
     created_by = models.ForeignKey(
         "users.User", on_delete=models.PROTECT, related_name="dataset_versions"
@@ -133,7 +138,8 @@ class DatasetVersion(models.Model):
                 name="dataset_version_number_positive",
             ),
             models.CheckConstraint(
-                condition=models.Q(checksum__regex=r"\A[0-9a-f]{64}\Z"),
+                condition=models.Q(checksum__isnull=True)
+                | models.Q(checksum__regex=r"\A[0-9a-f]{64}\Z"),
                 name="dataset_version_checksum_hex",
             ),
             models.CheckConstraint(

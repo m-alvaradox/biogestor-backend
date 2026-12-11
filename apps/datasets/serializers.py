@@ -190,7 +190,12 @@ class DatasetVersionCreateSerializer(serializers.Serializer):
         validators=[validate_version_label],
     )
     storage_uri = serializers.CharField(max_length=2048, trim_whitespace=False)
-    checksum = serializers.CharField(trim_whitespace=False, validators=[validate_checksum])
+    checksum = serializers.CharField(
+        required=False,
+        allow_null=True,
+        trim_whitespace=False,
+        validators=[validate_checksum],
+    )
     metadata = serializers.JSONField(default=dict, validators=[validate_metadata_object])
 
     def to_internal_value(self, data):
@@ -200,7 +205,7 @@ class DatasetVersionCreateSerializer(serializers.Serializer):
         unknown_fields = sorted(data.keys() - self.fields.keys())
         errors = {field: ["Campo no admitido."] for field in unknown_fields}
         for field in ("storage_uri", "checksum", "version_label"):
-            if field in data and not isinstance(data[field], str):
+            if field in data and data[field] is not None and not isinstance(data[field], str):
                 errors[field] = ["Se requiere una cadena de texto."]
         if "version_number" in data and type(data["version_number"]) not in (int, float):
             errors["version_number"] = ["Se requiere un entero JSON."]

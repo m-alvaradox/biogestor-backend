@@ -10,6 +10,12 @@ from rest_framework.exceptions import APIException, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import set_rollback
 
+
+class ChecksumValidationError(APIException):
+    status_code = 400
+    default_detail = {"checksum": ["El checksum no es válido."]}
+
+
 _PROBLEMS = {
     400: ("INVALID_REQUEST", "invalid-request", "Solicitud inválida"),
     401: ("UNAUTHENTICATED", "unauthenticated", "Autenticación requerida"),
@@ -82,7 +88,9 @@ class ProblemDetailsMixin:
             return response
 
         errors = None
-        if status_code == 422:
+        if status_code == 422 or (
+            status_code == 400 and isinstance(error, ChecksumValidationError)
+        ):
             detail = "Uno o más campos incumplen las reglas de registro."
             errors = list(_flatten_errors(response.data))
         elif status_code == 401:

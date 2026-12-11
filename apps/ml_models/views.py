@@ -14,7 +14,7 @@ from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 
 from apps.core.pagination import keyset_page
-from apps.core.problems import ProblemDetailsMixin
+from apps.core.problems import ChecksumValidationError, ProblemDetailsMixin
 from apps.datasets.models import Dataset, DatasetVersion
 from apps.datasets.validators import available_version_label, validate_storage_uri
 from apps.datasets.views import _parse_dataset_id
@@ -175,6 +175,9 @@ class ModelVersionListView(ModelAPIView):
                 if request.stream is None:
                     raise ParseError("El cuerpo JSON es obligatorio.")
                 serializer = ModelVersionWriteSerializer(data=request.data)
+                serializer.is_valid()
+                if "checksum" in serializer.errors:
+                    raise ChecksumValidationError({"checksum": serializer.errors["checksum"]})
                 serializer.is_valid(raise_exception=True)
                 values = dict(serializer.validated_data)
                 usages = values.pop("dataset_usages")

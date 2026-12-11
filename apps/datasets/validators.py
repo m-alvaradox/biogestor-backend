@@ -129,6 +129,8 @@ def validate_storage_uri(value, version_number=None):
 
 
 def validate_checksum(value):
+    if value is None:
+        return
     if not isinstance(value, str) or not _SHA256.fullmatch(value):
         raise ValidationError("Introduce un SHA-256 de 64 caracteres hexadecimales en minúsculas.")
 

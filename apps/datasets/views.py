@@ -17,6 +17,7 @@ from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.core.problems import ChecksumValidationError
 from apps.users.authentication import PlatformJWTAuthentication, get_profile
 from apps.users.permissions import HasRolePermission, Operation, Resource
 
@@ -186,6 +187,9 @@ class DatasetVersionListView(DatasetVersionAPIView):
         try:
             with transaction.atomic():
                 dataset = get_object_or_404(Dataset.objects.select_for_update(), pk=parent_id)
+                serializer.is_valid()
+                if "checksum" in serializer.errors:
+                    raise ChecksumValidationError({"checksum": serializer.errors["checksum"]})
                 serializer.is_valid(raise_exception=True)
                 values = dict(serializer.validated_data)
                 if "version_number" not in values:

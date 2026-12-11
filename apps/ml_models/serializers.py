@@ -22,6 +22,8 @@ from .models import (
 
 class JsonTextField(serializers.CharField):
     def to_internal_value(self, data):
+        if data is None and self.allow_null:
+            return None
         if not isinstance(data, str) or "\0" in data:
             self.fail("invalid")
         try:
@@ -197,7 +199,13 @@ class ModelVersionWriteSerializer(serializers.Serializer):
         validators=[validate_version_label],
     )
     artifact_uri = JsonTextField(max_length=2048, trim_whitespace=False)
-    checksum = JsonTextField(max_length=64, trim_whitespace=False, validators=[validate_checksum])
+    checksum = JsonTextField(
+        required=False,
+        allow_null=True,
+        max_length=64,
+        trim_whitespace=False,
+        validators=[validate_checksum],
+    )
     dataset_usages = DatasetUsageWriteSerializer(many=True, allow_empty=False)
 
     def to_internal_value(self, data):

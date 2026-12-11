@@ -31,10 +31,12 @@ class SeedDataTests(TestCase):
         for dataset in Dataset.objects.all():
             for version in dataset.versions.all():
                 self.assertEqual(version.version_label, f"v{version.version_number}")
+                self.assertIsNotNone(version.checksum)
 
         for model in apps.get_model("ml_models", "Model").objects.all():
             for version in model.versions.all():
                 self.assertEqual(version.version_label, f"v{version.version_number}")
+                self.assertIsNotNone(version.checksum)
 
     def test_creates_datasets_with_historical_metadata(self):
         run_seed()

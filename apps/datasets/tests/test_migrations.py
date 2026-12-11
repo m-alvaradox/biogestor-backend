@@ -1,7 +1,7 @@
 from datetime import date
 
 from django.contrib.auth import get_user_model
-from django.db import connection, transaction
+from django.db import IntegrityError, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
 from django.test import TransactionTestCase, override_settings
 from rest_framework.test import APIClient
@@ -353,7 +353,7 @@ class DatasetVersionLabelMigrationTests(TransactionTestCase):
         User = old_apps.get_model("users", "User")
 
         author = User.objects.create(name="Autor", email="label-author@example.com")
-        dataset = Dataset.objects.create(name="Versiones", type="audio")
+        dataset = Dataset.objects.create(name="Versiones", type="audio", metadata={})
         other_dataset = Dataset.objects.create(name="Otras versiones", type="audio")
         self.dataset_id = dataset.pk
         self.other_dataset_id = other_dataset.pk
@@ -589,3 +589,130 @@ class ModelVersionLabelMigrationTests(TransactionTestCase):
         )
         self.assertEqual(len(migrated_labels), len(set(migrated_labels)))
         self.assertTrue(all(len(label) <= 100 for label in migrated_labels))
+
+
+class DatasetVersionChecksumMigrationTests(TransactionTestCase):
+    migrate_from = ("datasets", "0013_datasetversion_label_constraints")
+    migrate_to = ("datasets", "0014_optional_datasetversion_checksum")
+
+    def setUp(self):
+        super().setUp()
+        executor = MigrationExecutor(connection)
+        executor.migrate([self.migrate_from])
+        old_apps = executor.loader.project_state([self.migrate_from]).apps
+        Dataset = old_apps.get_model("datasets", "Dataset")
+        DatasetVersion = old_apps.get_model("datasets", "DatasetVersion")
+        User = old_apps.get_model("users", "User")
+
+        author = User.objects.create(name="Autor", email="checksum-author@example.com")
+        dataset = Dataset.objects.create(name="Versiones", type="audio")
+        self.version = DatasetVersion.objects.create(
+            dataset=dataset,
+            version_number=1,
+            version_label="revision-1",
+            storage_uri="https://example.org/dataset/v1",
+            checksum="a" * 64,
+            created_by=author,
+        )
+
+        executor = MigrationExecutor(connection)
+        executor.migrate([self.migrate_to])
+        self.apps = executor.loader.project_state([self.migrate_to]).apps
+
+    def tearDown(self):
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())
+        super().tearDown()
+
+    def test_preserves_checksum_and_allows_null_but_rejects_invalid_value(self):
+        DatasetVersion = self.apps.get_model("datasets", "DatasetVersion")
+        version = DatasetVersion.objects.get(pk=self.version.pk)
+
+        self.assertEqual(version.checksum, "a" * 64)
+        DatasetVersion.objects.filter(pk=version.pk).update(checksum=None)
+        version.refresh_from_db()
+        self.assertIsNone(version.checksum)
+
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            DatasetVersion.objects.filter(pk=version.pk).update(checksum="A" * 64)
+
+
+class ModelVersionChecksumMigrationTests(TransactionTestCase):
+    migrate_from = ("ml_models", "0005_modelversion_label_constraints")
+    migrate_to = ("ml_models", "0006_optional_modelversion_checksum")
+
+    def setUp(self):
+        super().setUp()
+        executor = MigrationExecutor(connection)
+        migrate_from = [("datasets", "0013_datasetversion_label_constraints"), self.migrate_from]
+        executor.migrate(migrate_from)
+        old_apps = executor.loader.project_state(migrate_from).apps
+        Dataset = old_apps.get_model("datasets", "Dataset")
+        DatasetVersion = old_apps.get_model("datasets", "DatasetVersion")
+        Model = old_apps.get_model("ml_models", "Model")
+        ModelVersion = old_apps.get_model("ml_models", "ModelVersion")
+        ModelVersionDatasetVersion = old_apps.get_model(
+            "ml_models", "ModelVersionDatasetVersion"
+        )
+        User = old_apps.get_model("users", "User")
+
+        author = User.objects.create(name="Autor", email="model-checksum-author@example.com")
+        dataset = Dataset.objects.create(name="Dataset", type="audio", metadata={})
+        snapshot = DatasetVersion.objects.create(
+            dataset=dataset,
+            version_number=1,
+            version_label="dataset-v1",
+            storage_uri="https://example.org/dataset/v1",
+            checksum="a" * 64,
+            created_by=author,
+        )
+        model = Model.objects.create(
+            slug="modelo",
+            name="Modelo",
+            type="classification",
+        )
+        with transaction.atomic():
+            self.version = ModelVersion.objects.create(
+                model=model,
+                version_number=1,
+                version_label="revision-1",
+                artifact_uri="https://example.org/model/v1",
+                checksum="b" * 64,
+                created_by=author,
+            )
+            ModelVersionDatasetVersion.objects.create(
+                model_version=self.version,
+                dataset_version=snapshot,
+                usage_type="training",
+            )
+
+        executor = MigrationExecutor(connection)
+        executor.migrate([self.migrate_to])
+        self.apps = executor.loader.project_state([self.migrate_to]).apps
+
+    def tearDown(self):
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())
+        super().tearDown()
+
+    def test_preserves_checksum_and_allows_null_but_rejects_invalid_value(self):
+        ModelVersion = self.apps.get_model("ml_models", "ModelVersion")
+        ModelVersionDatasetVersion = self.apps.get_model(
+            "ml_models", "ModelVersionDatasetVersion"
+        )
+        version = ModelVersion.objects.get(pk=self.version.pk)
+
+        self.assertEqual(version.checksum, "b" * 64)
+        self.assertEqual(
+            ModelVersionDatasetVersion.objects.filter(
+                model_version_id=version.pk,
+                usage_type="training",
+            ).count(),
+            1,
+        )
+        ModelVersion.objects.filter(pk=version.pk).update(checksum=None)
+        version.refresh_from_db()
+        self.assertIsNone(version.checksum)
+
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            ModelVersion.objects.filter(pk=version.pk).update(checksum="A" * 64)

@@ -115,6 +115,65 @@ class DatasetVersionTests(APITestCase):
         self.assertEqual(self.client.patch(location, {}, format="json").status_code, 405)
         self.assertEqual(self.client.delete(location).status_code, 405)
 
+    def test_accepts_missing_null_and_valid_checksums(self):
+        omitted = self.register(
+            self.dataset,
+            number=1,
+            checksum=None,
+            version_label="sin-checksum",
+        )
+        explicit_null = self.client.post(
+            self.versions_url(self.dataset.pk),
+            {
+                "version_number": 2,
+                "version_label": "null-checksum",
+                "storage_uri": f"s3://{BUCKET}/datasets/{self.dataset.pk}/v2/manifest.json",
+                "checksum": None,
+            },
+            format="json",
+        )
+        valid = self.register(
+            self.dataset,
+            number=3,
+            version_label="checksum-valido",
+            checksum=CHECKSUM,
+        )
+
+        self.assertEqual(omitted.status_code, 201, omitted.content.decode())
+        self.assertEqual(explicit_null.status_code, 201, explicit_null.content.decode())
+        self.assertEqual(valid.status_code, 201, valid.content.decode())
+        self.assertIsNone(DatasetVersion.objects.get(pk=omitted.json()["id"]).checksum)
+        self.assertIsNone(DatasetVersion.objects.get(pk=explicit_null.json()["id"]).checksum)
+        self.assertEqual(DatasetVersion.objects.get(pk=valid.json()["id"]).checksum, CHECKSUM)
+
+        self.assertIsNone(self.client.get(omitted["Location"]).json()["checksum"])
+        self.assertIsNone(self.client.get(explicit_null["Location"]).json()["checksum"])
+        items = self.client.get(self.versions_url(self.dataset.pk)).json()["items"]
+        self.assertEqual(items[0]["checksum"], CHECKSUM)
+
+    def test_rejects_invalid_checksums_as_field_errors(self):
+        invalid_checksums = ("", " ", "A" * 64, "a" * 63, "a" * 65, 123, [])
+
+        for index, checksum in enumerate(invalid_checksums, start=1):
+            with self.subTest(checksum=checksum):
+                response = self.client.post(
+                    self.versions_url(self.dataset.pk),
+                    {
+                        "version_number": index,
+                        "version_label": f"invalido-{index}",
+                        "storage_uri": f"s3://{BUCKET}/datasets/{self.dataset.pk}/v{index}/manifest.json",
+                        "checksum": checksum,
+                    },
+                    format="json",
+                )
+
+                self.assertEqual(response.status_code, 400)
+                self.assertTrue(
+                    any(error["field"] == "/checksum" for error in response.json()["errors"])
+                )
+
+        self.assertFalse(DatasetVersion.objects.exists())
+
     def test_duplicate_number_conflicts_only_within_the_same_dataset(self):
         metadata = {"file_count": 2, "dimensions": {"rows": 4}}
         first = self.register(self.dataset, metadata=metadata)
@@ -337,7 +396,6 @@ class DatasetVersionTests(APITestCase):
         uri = self.payload(self.dataset)["storage_uri"]
         cases = {
             "versión cero": {"version_number": 0},
-            "checksum ausente": {"checksum": None},
             "bucket fuera de la lista": {"storage_uri": uri.replace(BUCKET, "otro-bucket")},
             "bucket con puntos consecutivos": {"storage_uri": uri.replace(BUCKET, "bucket..x")},
             "segmento relativo": {"storage_uri": uri.replace("/v3/", "/v3/../")},
@@ -353,7 +411,9 @@ class DatasetVersionTests(APITestCase):
         for case, overrides in cases.items():
             with self.subTest(case=case):
                 response = self.register(self.dataset, **overrides)
-                self.assert_problem(response, 422, "VALIDATION_ERROR")
+                expected_status = 400 if case == "checksum inválido" else 422
+                expected_code = "INVALID_REQUEST" if expected_status == 400 else "VALIDATION_ERROR"
+                self.assert_problem(response, expected_status, expected_code)
         self.assertFalse(DatasetVersion.objects.exists())
 
     def test_returns_empty_page_and_rejects_missing_or_mismatched_resources(self):

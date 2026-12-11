@@ -379,7 +379,7 @@ class ModelAPITests(APITestCase):
         self.assertFalse(ModelVersion.objects.exists())
 
     @override_settings(DATASET_VERSION_ALLOWED_S3_BUCKETS={"biogestor-seed"})
-    def test_registers_https_artifact_and_requires_checksum(self):
+    def test_registers_https_artifact_with_optional_checksum(self):
         model = Model.objects.create(**PAYLOAD)
         dataset = Dataset.objects.create(name="Entrenamiento", type=Dataset.DatasetType.AUDIO)
         snapshot = DatasetVersion.objects.create(
@@ -406,11 +406,72 @@ class ModelAPITests(APITestCase):
 
         missing_checksum = self.client.post(
             url,
-            {key: value for key, value in payload.items() if key != "checksum"},
+            {
+                key: value
+                for key, value in payload.items()
+                if key != "checksum"
+            }
+            | {"version_number": 2, "version_label": "missing-checksum"},
             format="json",
         )
-        self.assert_problem(missing_checksum, 422)
-        self.assertEqual(model.versions.count(), 1)
+        self.assertEqual(missing_checksum.status_code, 201, missing_checksum.content.decode())
+        missing_version = model.versions.get(pk=missing_checksum.json()["id"])
+        self.assertIsNone(missing_version.checksum)
+
+        explicit_null = self.client.post(
+            url,
+            {
+                **payload,
+                "version_number": 3,
+                "version_label": "null-checksum",
+                "checksum": None,
+            },
+            format="json",
+        )
+        self.assertEqual(explicit_null.status_code, 201, explicit_null.content.decode())
+        self.assertIsNone(model.versions.get(pk=explicit_null.json()["id"]).checksum)
+        self.assertIsNone(self.client.get(explicit_null["Location"]).json()["checksum"])
+
+    @override_settings(DATASET_VERSION_ALLOWED_S3_BUCKETS={"biogestor-seed"})
+    def test_rejects_invalid_checksums_as_field_errors(self):
+        model = Model.objects.create(**PAYLOAD)
+        dataset = Dataset.objects.create(name="Entrenamiento", type=Dataset.DatasetType.AUDIO)
+        snapshot = DatasetVersion.objects.create(
+            dataset=dataset,
+            version_number=1,
+            version_label="dataset-v1",
+            storage_uri="s3://biogestor-seed/audio/v1/manifest.json",
+            checksum=CHECKSUM,
+            created_by=self.admin,
+        )
+        url = reverse("model-version-list", args=[model.pk])
+        invalid_checksums = ("", " ", "A" * 64, "a" * 63, "a" * 65, 123, [])
+
+        for index, checksum in enumerate(invalid_checksums, start=1):
+            with self.subTest(checksum=checksum):
+                response = self.client.post(
+                    url,
+                    {
+                        "version_number": index,
+                        "version_label": f"invalido-{index}",
+                        "artifact_uri": f"https://example.org/model/{index}",
+                        "checksum": checksum,
+                        "dataset_usages": [
+                            {
+                                "dataset_version_id": str(snapshot.pk),
+                                "usage_type": "training",
+                            }
+                        ],
+                    },
+                    format="json",
+                )
+
+                self.assertEqual(response.status_code, 400)
+                self.assertTrue(
+                    any(error["field"] == "/checksum" for error in response.json()["errors"])
+                )
+
+        self.assertFalse(ModelVersion.objects.exists())
 
     @override_settings(DATASET_VERSION_ALLOWED_S3_BUCKETS={"biogestor-seed"})
     def test_rejects_invalid_version_without_saving_it(self):
