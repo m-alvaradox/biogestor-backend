@@ -53,7 +53,7 @@ class Model(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     slug = models.CharField(max_length=80, validators=[RegexValidator(SLUG_PATTERN)])
     name = models.CharField(max_length=160, validators=[RegexValidator(SHORT_TEXT_PATTERN)])
-    type = models.CharField(max_length=20, choices=Type.choices)
+    type = models.CharField(max_length=20, choices=Type.choices, null=True, blank=True)
     type_entry = models.ForeignKey(
         CatalogEntry,
         db_column="type_id",
@@ -91,7 +91,9 @@ class Model(models.Model):
                 condition=models.Q(name__regex=SHORT_TEXT_PATTERN), name="ml_model_name_format"
             ),
             models.CheckConstraint(
-                condition=models.Q(type__in=ModelType.values), name="ml_model_type_valid"
+                condition=models.Q(type__isnull=True)
+                | models.Q(type__in=ModelType.values),
+                name="ml_model_type_valid",
             ),
             models.CheckConstraint(
                 condition=~models.Q(description=""), name="ml_model_description_nonempty"

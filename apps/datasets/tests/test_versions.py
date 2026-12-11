@@ -550,18 +550,21 @@ class DatasetVersionConcurrentNumberTests(TransactionTestCase):
 
     def post_version(self, barrier, label):
         connections.close_all()
-        client = APIClient()
-        client.force_authenticate(user=self.account)
-        barrier.wait()
-        return client.post(
-            f"/api/v1/datasets/{self.dataset.pk}/versions/",
-            {
-                "version_label": label,
-                "storage_uri": f"https://example.org/{label}",
-                "checksum": CHECKSUM,
-            },
-            format="json",
-        )
+        try:
+            client = APIClient()
+            client.force_authenticate(user=self.account)
+            barrier.wait()
+            return client.post(
+                f"/api/v1/datasets/{self.dataset.pk}/versions/",
+                {
+                    "version_label": label,
+                    "storage_uri": f"https://example.org/{label}",
+                    "checksum": CHECKSUM,
+                },
+                format="json",
+            )
+        finally:
+            connections.close_all()
 
     def test_concurrent_label_only_posts_assign_distinct_numbers(self):
         barrier = Barrier(2)

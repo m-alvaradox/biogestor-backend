@@ -2,16 +2,19 @@ from datetime import date
 from uuid import NAMESPACE_URL, uuid5
 
 from django.contrib.auth import get_user_model
+from django.core.management import call_command
 from django.db import IntegrityError, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
-from django.test import TransactionTestCase, override_settings
+from django.db.migrations.recorder import MigrationRecorder
+from django.test import TransactionTestCase, override_settings, tag
 from rest_framework.test import APIClient
 
 from apps.datasets.serializers import DatasetUpdateSerializer
 from apps.users.models import User
 
 
-def migrate_to_latest(executor):
+def migrate_to_latest():
+    executor = MigrationExecutor(connection)
     catalog_entry_model = executor.loader.project_state(
         [("catalogs", "0003_catalog_hierarchy_trigger")]
     ).apps.get_model("catalogs", "CatalogEntry")
@@ -28,29 +31,30 @@ def migrate_to_latest(executor):
                 "sort_order": index * 10,
             },
         )
-    executor.migrate(
-        [
-            ("catalogs", "0003_catalog_hierarchy_trigger"),
-            ("datasets", "0014_optional_datasetversion_checksum"),
-            ("ml_models", "0006_optional_modelversion_checksum"),
-        ]
-    )
-    executor = MigrationExecutor(connection)
-    executor.migrate(
-        [
-            ("catalogs", "0003_catalog_hierarchy_trigger"),
-            ("datasets", "0014_optional_datasetversion_checksum"),
-            ("ml_models", "0009_model_catalog_constraints"),
-        ]
-    )
+    call_command("migrate", "ml_models", "0006_optional_modelversion_checksum", verbosity=0)
+    recorder = MigrationRecorder(connection)
+    for migration_name in (
+        "0007_model_catalog_fields",
+        "0008_populate_model_type",
+        "0009_model_catalog_constraints",
+        "0010_nullable_legacy_model_type",
+    ):
+        recorder.record_unapplied("ml_models", migration_name)
+    call_command("migrate", verbosity=0)
 
 
+def restore_latest_migrations_after_test(test_case):
+    test_case.addCleanup(migrate_to_latest)
+
+
+@tag("migration_executor")
 class DatasetHistoricalMetadataMigrationTests(TransactionTestCase):
     migrate_from = ("datasets", "0003_datasetversion")
     migrate_to = ("datasets", "0005_migrate_dataset_historical_metadata")
 
     def setUp(self):
         super().setUp()
+        restore_latest_migrations_after_test(self)
         executor = MigrationExecutor(connection)
         executor.migrate([self.migrate_from])
         old_apps = executor.loader.project_state([self.migrate_from]).apps
@@ -100,11 +104,6 @@ class DatasetHistoricalMetadataMigrationTests(TransactionTestCase):
         executor = MigrationExecutor(connection)
         executor.migrate([self.migrate_to])
         self.apps = executor.loader.project_state([self.migrate_to]).apps
-
-    def tearDown(self):
-        executor = MigrationExecutor(connection)
-        migrate_to_latest(executor)
-        super().tearDown()
 
     def test_migrates_empty_and_varied_historical_metadata(self):
         Dataset = self.apps.get_model("datasets", "Dataset")
@@ -163,12 +162,14 @@ class DatasetHistoricalMetadataMigrationTests(TransactionTestCase):
         self.assertEqual(dataset.file_count, 12)
 
 
+@tag("migration_executor")
 class DatasetMetadataRepairMigrationTests(TransactionTestCase):
     migrate_from = ("datasets", "0005_migrate_dataset_historical_metadata")
     migrate_to = ("datasets", "0006_repair_dataset_metadata_keys")
 
     def setUp(self):
         super().setUp()
+        restore_latest_migrations_after_test(self)
         executor = MigrationExecutor(connection)
         executor.migrate([self.migrate_from])
         old_apps = executor.loader.project_state([self.migrate_from]).apps
@@ -192,11 +193,6 @@ class DatasetMetadataRepairMigrationTests(TransactionTestCase):
         executor = MigrationExecutor(connection)
         executor.migrate([self.migrate_to])
         self.apps = executor.loader.project_state([self.migrate_to]).apps
-
-    def tearDown(self):
-        executor = MigrationExecutor(connection)
-        migrate_to_latest(executor)
-        super().tearDown()
 
     def test_repairs_invalid_keys_without_losing_values_or_types(self):
         Dataset = self.apps.get_model("datasets", "Dataset")
@@ -237,12 +233,14 @@ class DatasetMetadataRepairMigrationTests(TransactionTestCase):
         self.assertEqual(dataset.metadata, expected_metadata)
 
 
+@tag("migration_executor")
 class DatasetStorageUriMigrationTests(TransactionTestCase):
     migrate_from = ("datasets", "0006_repair_dataset_metadata_keys")
     migrate_to = ("datasets", "0009_dataset_s3_uri_unique_for_s3")
 
     def setUp(self):
         super().setUp()
+        restore_latest_migrations_after_test(self)
         executor = MigrationExecutor(connection)
         executor.migrate([self.migrate_from])
         old_apps = executor.loader.project_state([self.migrate_from]).apps
@@ -268,11 +266,6 @@ class DatasetStorageUriMigrationTests(TransactionTestCase):
         executor = MigrationExecutor(connection)
         executor.migrate([self.migrate_to])
         self.apps = executor.loader.project_state([self.migrate_to]).apps
-
-    def tearDown(self):
-        executor = MigrationExecutor(connection)
-        migrate_to_latest(executor)
-        super().tearDown()
 
     def test_copies_references_and_preserves_adp_01_and_adp_02_data(self):
         Dataset = self.apps.get_model("datasets", "Dataset")
@@ -312,12 +305,14 @@ class DatasetStorageUriMigrationTests(TransactionTestCase):
 
 
 @override_settings(DEBUG=True)
+@tag("migration_executor")
 class DatasetS3UriLengthMigrationTests(TransactionTestCase):
     migrate_from = ("datasets", "0009_dataset_s3_uri_unique_for_s3")
     migrate_to = ("datasets", "0010_alter_dataset_s3_uri")
 
     def setUp(self):
         super().setUp()
+        restore_latest_migrations_after_test(self)
         executor = MigrationExecutor(connection)
         executor.migrate([self.migrate_from])
         old_apps = executor.loader.project_state([self.migrate_from]).apps
@@ -347,11 +342,6 @@ class DatasetS3UriLengthMigrationTests(TransactionTestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=account)
 
-    def tearDown(self):
-        executor = MigrationExecutor(connection)
-        migrate_to_latest(executor)
-        super().tearDown()
-
     def test_patch_omitting_reference_preserves_historical_values(self):
         Dataset = self.apps.get_model("datasets", "Dataset")
         dataset = Dataset.objects.get(pk=self.dataset.pk)
@@ -374,12 +364,14 @@ class DatasetS3UriLengthMigrationTests(TransactionTestCase):
         self.assertEqual(dataset.file_count, 8)
 
 
+@tag("migration_executor")
 class DatasetVersionLabelMigrationTests(TransactionTestCase):
     migrate_from = ("datasets", "0011_datasetversion_version_label")
     migrate_to = ("datasets", "0013_datasetversion_label_constraints")
 
     def setUp(self):
         super().setUp()
+        restore_latest_migrations_after_test(self)
         executor = MigrationExecutor(connection)
         executor.migrate([self.migrate_from])
         old_apps = executor.loader.project_state([self.migrate_from]).apps
@@ -429,11 +421,6 @@ class DatasetVersionLabelMigrationTests(TransactionTestCase):
         executor.migrate([self.migrate_to])
         self.apps = executor.loader.project_state([self.migrate_to]).apps
 
-    def tearDown(self):
-        executor = MigrationExecutor(connection)
-        migrate_to_latest(executor)
-        super().tearDown()
-
     def test_migrates_labels_and_preserves_version_data(self):
         DatasetVersion = self.apps.get_model("datasets", "DatasetVersion")
         labels = dict(
@@ -479,12 +466,14 @@ class DatasetVersionLabelMigrationTests(TransactionTestCase):
             self.assertEqual(version.metadata, {"number": number})
 
 
+@tag("migration_executor")
 class ModelVersionLabelMigrationTests(TransactionTestCase):
     migrate_from = ("ml_models", "0003_modelversion_text_labels")
     migrate_to = ("ml_models", "0005_modelversion_label_constraints")
 
     def setUp(self):
         super().setUp()
+        restore_latest_migrations_after_test(self)
         executor = MigrationExecutor(connection)
         migrate_from = [("datasets", "0011_datasetversion_version_label"), self.migrate_from]
         executor.migrate(migrate_from)
@@ -567,11 +556,6 @@ class ModelVersionLabelMigrationTests(TransactionTestCase):
         executor.migrate([self.migrate_to])
         self.apps = executor.loader.project_state([self.migrate_to]).apps
 
-    def tearDown(self):
-        executor = MigrationExecutor(connection)
-        migrate_to_latest(executor)
-        super().tearDown()
-
     def test_migrates_labels_and_preserves_links_and_data(self):
         ModelVersion = self.apps.get_model("ml_models", "ModelVersion")
         ModelVersionDatasetVersion = self.apps.get_model(
@@ -626,12 +610,14 @@ class ModelVersionLabelMigrationTests(TransactionTestCase):
         self.assertTrue(all(len(label) <= 100 for label in migrated_labels))
 
 
+@tag("migration_executor")
 class DatasetVersionChecksumMigrationTests(TransactionTestCase):
     migrate_from = ("datasets", "0013_datasetversion_label_constraints")
     migrate_to = ("datasets", "0014_optional_datasetversion_checksum")
 
     def setUp(self):
         super().setUp()
+        restore_latest_migrations_after_test(self)
         executor = MigrationExecutor(connection)
         executor.migrate([self.migrate_from])
         old_apps = executor.loader.project_state([self.migrate_from]).apps
@@ -654,11 +640,6 @@ class DatasetVersionChecksumMigrationTests(TransactionTestCase):
         executor.migrate([self.migrate_to])
         self.apps = executor.loader.project_state([self.migrate_to]).apps
 
-    def tearDown(self):
-        executor = MigrationExecutor(connection)
-        migrate_to_latest(executor)
-        super().tearDown()
-
     def test_preserves_checksum_and_allows_null_but_rejects_invalid_value(self):
         DatasetVersion = self.apps.get_model("datasets", "DatasetVersion")
         version = DatasetVersion.objects.get(pk=self.version.pk)
@@ -672,12 +653,14 @@ class DatasetVersionChecksumMigrationTests(TransactionTestCase):
             DatasetVersion.objects.filter(pk=version.pk).update(checksum="A" * 64)
 
 
+@tag("migration_executor")
 class ModelVersionChecksumMigrationTests(TransactionTestCase):
     migrate_from = ("ml_models", "0005_modelversion_label_constraints")
     migrate_to = ("ml_models", "0006_optional_modelversion_checksum")
 
     def setUp(self):
         super().setUp()
+        restore_latest_migrations_after_test(self)
         executor = MigrationExecutor(connection)
         migrate_from = [("datasets", "0013_datasetversion_label_constraints"), self.migrate_from]
         executor.migrate(migrate_from)
@@ -725,11 +708,6 @@ class ModelVersionChecksumMigrationTests(TransactionTestCase):
         executor.migrate([self.migrate_to])
         self.apps = executor.loader.project_state([self.migrate_to]).apps
 
-    def tearDown(self):
-        executor = MigrationExecutor(connection)
-        migrate_to_latest(executor)
-        super().tearDown()
-
     def test_preserves_checksum_and_allows_null_but_rejects_invalid_value(self):
         ModelVersion = self.apps.get_model("ml_models", "ModelVersion")
         ModelVersionDatasetVersion = self.apps.get_model(
@@ -753,12 +731,14 @@ class ModelVersionChecksumMigrationTests(TransactionTestCase):
             ModelVersion.objects.filter(pk=version.pk).update(checksum="A" * 64)
 
 
+@tag("migration_executor")
 class ModelCatalogMigrationTests(TransactionTestCase):
     migrate_from = ("ml_models", "0006_optional_modelversion_checksum")
     migrate_to = ("ml_models", "0009_model_catalog_constraints")
 
     def setUp(self):
         super().setUp()
+        restore_latest_migrations_after_test(self)
         executor = MigrationExecutor(connection)
         migrate_from = [
             ("catalogs", "0003_catalog_hierarchy_trigger"),
@@ -825,11 +805,6 @@ class ModelCatalogMigrationTests(TransactionTestCase):
         executor = MigrationExecutor(connection)
         executor.migrate([self.migrate_to])
         self.apps = executor.loader.project_state([self.migrate_to]).apps
-
-    def tearDown(self):
-        executor = MigrationExecutor(connection)
-        migrate_to_latest(executor)
-        super().tearDown()
 
     def test_migrates_types_and_preserves_historical_data(self):
         Model = self.apps.get_model("ml_models", "Model")

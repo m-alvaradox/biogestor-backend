@@ -682,6 +682,53 @@ class ModelAPITests(APITestCase):
         self.assertEqual(legacy.json()["type_id"], str(CLASSIFICATION_ID))
         self.assertIsNone(legacy.json()["subtype_id"])
 
+    def test_creates_and_edits_custom_catalog_type_with_subtype(self):
+        custom_type = CatalogEntry.objects.create(
+            category=CatalogEntry.Category.MODEL_TYPE,
+            name="Neural",
+        )
+        custom_subtype = CatalogEntry.objects.create(
+            category=CatalogEntry.Category.MODEL_SUBTYPE,
+            name="Transformer",
+            parent=custom_type,
+        )
+        catalog = self.client.get(
+            reverse("catalog-entry-list", args=["model_type"]),
+        )
+        self.assertEqual(catalog.status_code, 200)
+        self.assertIn(str(custom_type.pk), {item["id"] for item in catalog.json()["items"]})
+
+        create = self.client.post(
+            self.collection,
+            {
+                "slug": "modelo-neural",
+                "name": "Modelo neural",
+                "type_id": str(custom_type.pk),
+                "subtype_id": str(custom_subtype.pk),
+                "category": "statistical",
+            },
+            format="json",
+        )
+        self.assertEqual(create.status_code, 201, create.content.decode())
+        model = Model.objects.get(pk=create.json()["id"])
+        self.assertEqual(model.type_entry_id, custom_type.pk)
+        self.assertEqual(model.subtype_entry_id, custom_subtype.pk)
+        self.assertIsNone(model.type)
+        self.assertEqual(create.json()["type"], None)
+        self.assertEqual(create.json()["category"], "statistical")
+
+        update = self.client.patch(
+            self.detail_url(model.pk),
+            {"description": "Actualizado"},
+            format="json",
+        )
+        self.assertEqual(update.status_code, 200, update.content.decode())
+        model.refresh_from_db()
+        self.assertEqual(model.type_entry_id, custom_type.pk)
+        self.assertEqual(model.subtype_entry_id, custom_subtype.pk)
+        self.assertEqual(model.category, "statistical")
+        self.assertEqual(update.json()["type"], None)
+
     def test_rejects_invalid_catalog_assignments_and_conflicts(self):
         detection_id = uuid5(NAMESPACE_URL, "biogestor:model_type:detection")
         classification_subtype = CatalogEntry.objects.create(
@@ -819,6 +866,40 @@ class ModelAPITests(APITestCase):
         model.refresh_from_db()
         self.assertEqual(model.type_entry_id, CLASSIFICATION_ID)
         self.assertEqual(model.subtype_entry_id, classification_subtype.pk)
+
+    def test_switches_between_historical_and_custom_types(self):
+        custom_type = CatalogEntry.objects.create(
+            category=CatalogEntry.Category.MODEL_TYPE,
+            name="Neural",
+        )
+        model = Model.objects.create(**PAYLOAD, category="computational")
+
+        to_custom = self.client.patch(
+            self.detail_url(model.pk),
+            {"type_id": str(custom_type.pk), "subtype_id": None},
+            format="json",
+        )
+        self.assertEqual(to_custom.status_code, 200, to_custom.content.decode())
+        model.refresh_from_db()
+        self.assertEqual(model.type_entry_id, custom_type.pk)
+        self.assertIsNone(model.type)
+        self.assertEqual(to_custom.json()["type"], None)
+        self.assertEqual(model.category, "computational")
+
+        to_historical = self.client.patch(
+            self.detail_url(model.pk),
+            {"type": "detection"},
+            format="json",
+        )
+        self.assertEqual(to_historical.status_code, 200, to_historical.content.decode())
+        model.refresh_from_db()
+        self.assertEqual(model.type, "detection")
+        self.assertEqual(
+            model.type_entry_id,
+            uuid5(NAMESPACE_URL, "biogestor:model_type:detection"),
+        )
+        self.assertEqual(to_historical.json()["type"], "detection")
+        self.assertEqual(model.category, "computational")
 
     def test_list_pages_by_creation_time_and_id_without_duplicates(self):
         empty = self.client.get(self.collection)
@@ -1219,24 +1300,27 @@ class ModelVersionConcurrentNumberTests(TransactionTestCase):
 
     def post_version(self, barrier, label):
         connections.close_all()
-        client = APIClient()
-        client.force_authenticate(user=self.account)
-        barrier.wait()
-        return client.post(
-            reverse("model-version-list", args=[self.model.pk]),
-            {
-                "version_label": label,
-                "artifact_uri": f"https://example.org/{label}",
-                "checksum": CHECKSUM,
-                "dataset_usages": [
-                    {
-                        "dataset_version_id": str(self.snapshot.pk),
-                        "usage_type": "training",
-                    }
-                ],
-            },
-            format="json",
-        )
+        try:
+            client = APIClient()
+            client.force_authenticate(user=self.account)
+            barrier.wait()
+            return client.post(
+                reverse("model-version-list", args=[self.model.pk]),
+                {
+                    "version_label": label,
+                    "artifact_uri": f"https://example.org/{label}",
+                    "checksum": CHECKSUM,
+                    "dataset_usages": [
+                        {
+                            "dataset_version_id": str(self.snapshot.pk),
+                            "usage_type": "training",
+                        }
+                    ],
+                },
+                format="json",
+            )
+        finally:
+            connections.close_all()
 
     def test_concurrent_label_only_posts_assign_distinct_numbers(self):
         barrier = Barrier(2)

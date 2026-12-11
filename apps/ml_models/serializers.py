@@ -132,10 +132,6 @@ class ModelWriteSerializer(serializers.Serializer):
 
         if type_entry is not None:
             type_code = MODEL_TYPE_CODES.get(type_entry.pk)
-            if type_code is None:
-                raise serializers.ValidationError(
-                    {"type_id": ["El tipo no corresponde a un tipo de modelo admitido."]}
-                )
             if (
                 not type_entry.is_active
                 and (self.instance is None or self.instance.type_entry_id != type_entry.pk)
