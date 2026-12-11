@@ -21,7 +21,7 @@ from apps.datasets.views import _parse_dataset_id
 from apps.users.authentication import get_profile
 from apps.users.models import User
 
-from .models import Model, ModelVersion, ModelVersionDatasetVersion
+from .models import MODEL_STATUS_IDS, Model, ModelVersion, ModelVersionDatasetVersion
 from .serializers import (
     DatasetLinkedModelVersionSerializer,
     ModelSerializer,
@@ -156,11 +156,26 @@ class ModelVersionListView(ModelAPIView):
     def get(self, request, model_id):
         model = get_object_or_404(self.get_queryset(), pk=_parse_uuid(model_id))
         versions = model.versions.prefetch_related("dataset_usages")
+        params = request.query_params.copy()
+        statuses = params.pop("status", [])
+        status_ids = params.pop("status_id", [])
+        scope = (str(model.pk),)
+        if statuses or status_ids:
+            if len(statuses) + len(status_ids) != 1:
+                raise ParseError("Indica status o status_id una sola vez.")
+            if statuses:
+                status_id = MODEL_STATUS_IDS.get(statuses[0])
+                if status_id is None:
+                    raise ParseError("status no corresponde a un estado válido.")
+            else:
+                status_id = _parse_uuid(status_ids[0], field="status_id")
+            versions = versions.filter(status_entry_id=status_id)
+            scope += (str(status_id),)
         page, next_cursor = keyset_page(
             versions,
-            request.query_params,
+            params,
             salt="biogestor.model-versions.cursor",
-            scope=(str(model.pk),),
+            scope=scope,
         )
         return Response(
             {"items": ModelVersionSerializer(page, many=True).data, "next_cursor": next_cursor}

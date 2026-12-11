@@ -8,6 +8,7 @@ from django.test import TransactionTestCase, override_settings, tag
 from rest_framework.test import APIClient
 
 from apps.datasets.serializers import DatasetUpdateSerializer
+from apps.ml_models.models import MODEL_STATUS_IDS
 from apps.users.models import User
 
 
@@ -29,6 +30,16 @@ def migrate_to_latest():
                 "sort_order": index * 10,
             },
         )
+    if ("catalogs", "0004_seed_model_statuses") in executor.loader.applied_migrations:
+        for code, name in (
+            ("experimental", "Experimental"),
+            ("evaluation", "En evaluación"),
+            ("approved", "Aprobado"),
+            ("obsolete", "Obsoleto"),
+        ):
+            catalog_entry_model.objects.get_or_create(
+                pk=MODEL_STATUS_IDS[code], defaults={"category": "model_status", "name": name}
+            )
     executor.migrate(executor.loader.graph.leaf_nodes())
 
 
@@ -715,7 +726,7 @@ class ModelVersionChecksumMigrationTests(TransactionTestCase):
 @tag("migration_executor")
 class ModelCatalogMigrationTests(TransactionTestCase):
     migrate_from = ("ml_models", "0006_optional_modelversion_checksum")
-    migrate_to = ("ml_models", "0009_model_catalog_constraints")
+    migrate_to = ("ml_models", "0013_finalize_modelversion_status")
 
     def setUp(self):
         super().setUp()
@@ -772,6 +783,7 @@ class ModelCatalogMigrationTests(TransactionTestCase):
                     model=model,
                     version_number=1,
                     version_label=f"{code}-v1",
+                    status="approved",
                     artifact_uri=f"https://example.org/model/{code}",
                     checksum="b" * 64,
                     created_by=author,
@@ -801,6 +813,9 @@ class ModelCatalogMigrationTests(TransactionTestCase):
             self.assertEqual(model.category, "statistical")
             self.assertIsNone(model.owner_id)
             self.assertEqual(model.slug, f"model-{code}")
+            version = ModelVersion.objects.get(model_id=model_id)
+            self.assertEqual(version.status, "approved")
+            self.assertEqual(version.status_entry_id, MODEL_STATUS_IDS["approved"])
 
         self.assertEqual(
             ModelVersionDatasetVersion.objects.filter(

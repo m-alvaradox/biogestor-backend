@@ -1,6 +1,6 @@
 """Catálogo y versionado de modelos de ML."""
 
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator, RegexValidator
@@ -36,6 +36,13 @@ class ModelVersionStatus(models.TextChoices):
     EVALUATION = "evaluation", "Evaluation"
     APPROVED = "approved", "Approved"
     OBSOLETE = "obsolete", "Obsolete"
+
+
+MODEL_STATUS_IDS = {
+    code: uuid5(NAMESPACE_URL, f"biogestor:model_status:{code}")
+    for code in ModelVersionStatus.values
+}
+MODEL_STATUS_CODES = {identifier: code for code, identifier in MODEL_STATUS_IDS.items()}
 
 
 class DatasetUsageType(models.TextChoices):
@@ -137,7 +144,15 @@ class ModelVersion(models.Model):
     algorithm = models.CharField(
         max_length=160, blank=True, null=True, validators=[RegexValidator(SHORT_TEXT_PATTERN)]
     )
-    status = models.CharField(max_length=20, choices=Status.choices, default=Status.EXPERIMENTAL)
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.EXPERIMENTAL, null=True
+    )
+    status_entry = models.ForeignKey(
+        CatalogEntry,
+        db_column="status_id",
+        on_delete=models.PROTECT,
+        related_name="model_versions",
+    )
     metrics = models.JSONField(default=dict, blank=True)
     parameters = models.JSONField(default=dict, blank=True)
     artifact_uri = models.CharField(max_length=2048)
@@ -179,7 +194,8 @@ class ModelVersion(models.Model):
                 name="ml_model_version_algorithm_format",
             ),
             models.CheckConstraint(
-                condition=models.Q(status__in=ModelVersionStatus.values),
+                condition=models.Q(status__isnull=True)
+                | models.Q(status__in=ModelVersionStatus.values),
                 name="ml_model_version_status_valid",
             ),
             models.CheckConstraint(
@@ -191,7 +207,8 @@ class ModelVersion(models.Model):
         indexes = [
             models.Index(fields=["model", "-created_at", "-id"], name="ml_version_list_idx"),
             models.Index(
-                fields=["model", "status", "-created_at", "-id"], name="ml_version_status_list_idx"
+                fields=["model", "status_entry", "-created_at", "-id"],
+                name="ml_version_status_list_idx",
             ),
         ]
 
@@ -200,6 +217,11 @@ class ModelVersion(models.Model):
 
     def clean(self):
         super().clean()
+        if (
+            self.status_entry_id
+            and self.status_entry.category != CatalogEntry.Category.MODEL_STATUS
+        ):
+            raise ValidationError({"status_entry": "El estado debe pertenecer a model_status."})
         try:
             validate_storage_uri(self.artifact_uri, self.version_number)
         except ValidationError as error:

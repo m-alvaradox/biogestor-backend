@@ -16,7 +16,7 @@ from apps.catalogs.models import CatalogEntry
 from apps.datasets.models import Dataset, DatasetVersion
 from apps.users.models import User
 
-from .models import Model, ModelVersion, ModelVersionDatasetVersion
+from .models import MODEL_STATUS_IDS, Model, ModelVersion, ModelVersionDatasetVersion
 
 CHECKSUM = "abcdef0123456789" * 4
 CLASSIFICATION_ID = uuid5(NAMESPACE_URL, "biogestor:model_type:classification")
@@ -46,6 +46,11 @@ def ensure_model_types():
                 "name": name,
                 "sort_order": index * 10,
             },
+        )
+    for code, name in ModelVersion.Status.choices:
+        CatalogEntry.objects.get_or_create(
+            pk=MODEL_STATUS_IDS[code],
+            defaults={"category": CatalogEntry.Category.MODEL_STATUS, "name": name},
         )
 
 
@@ -102,6 +107,74 @@ class ModelAPITests(APITestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"items": [], "next_cursor": None})
 
+    def test_registers_algorithm_and_catalog_status_with_exact_dataset_versions(self):
+        model = Model.objects.create(**PAYLOAD)
+        dataset = Dataset.objects.create(name="Audios", type="audio")
+        first = self.create_snapshot(dataset, 1)
+        second = self.create_snapshot(dataset, 2)
+        entry = CatalogEntry.objects.create(category="model_status", name="En revisión")
+        inactive = CatalogEntry.objects.create(
+            category="model_status", name="Retirado", is_active=False
+        )
+        url = reverse("model-version-list", args=[model.pk])
+        usages = [
+            {"dataset_version_id": str(first.pk), "usage_type": "training"},
+            {"dataset_version_id": str(second.pk), "usage_type": "validation"},
+        ]
+        payload = {
+            "version_label": "revision-a",
+            "algorithm": "Regresión logística",
+            "artifact_uri": "https://example.org/modelo",
+            "status_id": str(entry.pk),
+            "dataset_usages": usages,
+        }
+
+        for field, value in (
+            ("status_id", str(inactive.pk)),
+            ("status_id", str(CLASSIFICATION_ID)),
+            ("algorithm", " "),
+        ):
+            with self.subTest(field=field, value=value):
+                response = self.client.post(url, {**payload, field: value}, format="json")
+                problem = self.assert_problem(response, 422)
+                self.assertIn(f"/{field}", {error["field"] for error in problem["errors"]})
+        self.assertFalse(model.versions.exists())
+
+        response = self.client.post(url, payload, format="json")
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        version = response.json()
+        self.assertEqual(version["status_id"], str(entry.pk))
+        self.assertIsNone(version["status"])
+        self.assertIsNone(version["checksum"])
+        self.assertEqual(version["algorithm"], payload["algorithm"])
+        self.assertCountEqual(version["dataset_usages"], usages)
+        self.assertEqual(self.client.get(response["Location"]).json(), version)
+
+        default = self.client.post(
+            url,
+            {
+                key: value
+                for key, value in payload.items()
+                if key not in {"status_id", "version_label"}
+            }
+            | {"version_label": "revision-b"},
+            format="json",
+        )
+        self.assertEqual(default.status_code, 201, default.content.decode())
+        self.assertEqual(default.json()["status"], "experimental")
+        self.assertEqual(default.json()["status_id"], str(MODEL_STATUS_IDS["experimental"]))
+        listing = self.client.get(url, {"status_id": str(entry.pk)})
+        self.assertEqual(listing.status_code, 200, listing.content.decode())
+        self.assertEqual(listing.json()["items"], [version])
+        legacy_listing = self.client.get(url, {"status": "experimental"})
+        self.assertEqual(legacy_listing.status_code, 200, legacy_listing.content.decode())
+        self.assertEqual(legacy_listing.json()["items"], [default.json()])
+        catalog = self.client.get(reverse("catalog-entry-list", args=["model_status"]))
+        self.assertEqual(catalog.status_code, 200)
+        ids = {item["id"] for item in catalog.json()["items"]}
+        self.assertIn(str(entry.pk), ids)
+        self.assertNotIn(str(inactive.pk), ids)
+
     def test_lists_only_versions_of_the_requested_model(self):
         model = Model.objects.create(**PAYLOAD)
         other = Model.objects.create(**{**PAYLOAD, "slug": "otro-modelo"})
@@ -119,6 +192,7 @@ class ModelAPITests(APITestCase):
             for parent in (model, other):
                 version = ModelVersion.objects.create(
                     model=parent,
+                    status_entry_id=MODEL_STATUS_IDS["experimental"],
                     version_number=1,
                     version_label="v1",
                     artifact_uri=f"s3://biogestor-seed/models/{parent.slug}/v1/model.bin",
@@ -990,6 +1064,7 @@ class ModelAPITests(APITestCase):
                 version_number=1,
                 version_label="v1",
                 artifact_uri="s3://biogestor-data/models/aqua-voice/v1/model.bin",
+                status_entry_id=MODEL_STATUS_IDS["experimental"],
                 checksum=CHECKSUM,
                 created_by=self.admin,
             )
@@ -1100,6 +1175,7 @@ class ModelAPITests(APITestCase):
 
     def create_linked_version(self, model, number, usages, **fields):
         fields.setdefault("version_label", f"v{number}")
+        fields.setdefault("status_entry_id", MODEL_STATUS_IDS[fields.get("status", "experimental")])
         with transaction.atomic():
             version = ModelVersion.objects.create(
                 model=model,
@@ -1204,7 +1280,7 @@ class ModelAPITests(APITestCase):
 
         self.assert_problem(self.client.get(self.linked_models_url(dataset.pk + 1)), 404)
         self.assert_problem(self.client.get(self.linked_models_url("abc")), 400)
-        for query in ("?limit=0", "?limit=101", "?cursor=falso", "?status=approved"):
+        for query in ("?limit=0", "?limit=101", "?cursor=falso", "?status=invalid"):
             with self.subTest(query=query):
                 self.assert_problem(self.client.get(f"{url}{query}"), 400)
 
@@ -1240,6 +1316,7 @@ class ModelVersionTrainingTests(TransactionTestCase):
         )
         version = ModelVersion(
             model=model,
+            status_entry_id=MODEL_STATUS_IDS["experimental"],
             version_number=1,
             version_label="v1",
             artifact_uri="s3://biogestor-data/models/aqua-voice/v1/model.bin",

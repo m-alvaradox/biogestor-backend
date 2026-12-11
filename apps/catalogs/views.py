@@ -27,6 +27,7 @@ class CatalogEntryListView(ProblemDetailsMixin, GenericAPIView):
         if category not in {
             CatalogEntry.Category.MODEL_TYPE,
             CatalogEntry.Category.MODEL_SUBTYPE,
+            CatalogEntry.Category.MODEL_STATUS,
         }:
             raise ParseError("La categoría de catálogo no está disponible.")
 

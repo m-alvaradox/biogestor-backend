@@ -14,6 +14,8 @@ from apps.datasets.validators import (
 from apps.users.models import User
 
 from .models import (
+    MODEL_STATUS_CODES,
+    MODEL_STATUS_IDS,
     SHORT_TEXT_PATTERN,
     SLUG_PATTERN,
     Model,
@@ -242,6 +244,7 @@ class DatasetUsageReadSerializer(serializers.Serializer):
 
 class ModelVersionSerializer(serializers.ModelSerializer):
     model_id = serializers.UUIDField(read_only=True)
+    status_id = serializers.UUIDField(source="status_entry_id", read_only=True)
     created_by_id = serializers.IntegerField(read_only=True)
     created_at = serializers.DateTimeField(default_timezone=UTC, read_only=True)
     dataset_usages = DatasetUsageReadSerializer(many=True, read_only=True)
@@ -255,6 +258,7 @@ class ModelVersionSerializer(serializers.ModelSerializer):
             "version_label",
             "algorithm",
             "status",
+            "status_id",
             "metrics",
             "parameters",
             "artifact_uri",
@@ -283,6 +287,7 @@ class LinkedDatasetUsageSerializer(serializers.Serializer):
 
 class DatasetLinkedModelVersionSerializer(serializers.ModelSerializer):
     created_at = serializers.DateTimeField(default_timezone=UTC, read_only=True)
+    status_id = serializers.UUIDField(source="status_entry_id", read_only=True)
     model = LinkedModelSerializer(read_only=True)
     dataset_usages = LinkedDatasetUsageSerializer(source="dataset_links", many=True, read_only=True)
 
@@ -293,6 +298,7 @@ class DatasetLinkedModelVersionSerializer(serializers.ModelSerializer):
             "version_number",
             "version_label",
             "status",
+            "status_id",
             "created_at",
             "model",
             "dataset_usages",
@@ -315,6 +321,16 @@ class ModelVersionWriteSerializer(serializers.Serializer):
         max_length=100,
         trim_whitespace=True,
         validators=[validate_version_label],
+    )
+    algorithm = JsonTextField(
+        required=False,
+        allow_null=True,
+        max_length=160,
+        trim_whitespace=False,
+        validators=[RegexValidator(SHORT_TEXT_PATTERN, "Quita los espacios en los extremos.")],
+    )
+    status_id = serializers.UUIDField(
+        required=False, default=MODEL_STATUS_IDS[ModelVersion.Status.EXPERIMENTAL]
     )
     artifact_uri = JsonTextField(max_length=2048, trim_whitespace=False)
     checksum = JsonTextField(
@@ -356,6 +372,15 @@ class ModelVersionWriteSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 {"non_field_errors": ["Indica version_number o version_label."]}
             )
+        status_id = attrs.pop("status_id")
+        if not CatalogEntry.objects.filter(
+            pk=status_id, category=CatalogEntry.Category.MODEL_STATUS, is_active=True
+        ).exists():
+            raise serializers.ValidationError(
+                {"status_id": ["Selecciona un estado activo del catálogo model_status."]}
+            )
+        attrs["status_entry_id"] = status_id
+        attrs["status"] = MODEL_STATUS_CODES.get(status_id)
         try:
             validate_storage_uri(
                 attrs["artifact_uri"],
