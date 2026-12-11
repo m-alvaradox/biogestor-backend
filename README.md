@@ -266,24 +266,17 @@ Registra un nuevo dataset en PostgreSQL mediante sus metadatos y la referencia a
 | Campo             | Obligatorio | Descripción                                                                   |
 | ----------------- | ----------- | ------------------------------------------------------------------------------ |
 | `name`          | Sí         | Nombre del dataset. Máximo 150 caracteres.                                    |
-| `type`          | Sí         | `audio`, `image`, `video`, `csv`, `text` u `other`.                |
-| `status`        | No          | `active`, `processing`, `archived` o `error`. Por defecto: `active`. |
+| `type_id`       | Sí, salvo si se envía `type` | UUID del catálogo `dataset_type`. |
+| `status_id`     | No | UUID del catálogo `dataset_status`. |
 | `owner`         | No          | ID de un usuario existente.                                                    |
 | `description`   | No          | Descripción del dataset.                                                      |
-| `species`       | No          | Especie asociada.                                                              |
-| `farm`          | No          | Granja o camaronera.                                                           |
-| `pool`          | No          | Piscina o estanque.                                                            |
-| `capture_date`  | No          | Fecha de captura. No puede ser futura.                                         |
-| `license`       | No          | Licencia del dataset.                                                          |
-| `type_metadata` | No          | JSON con información específica del tipo.                                    |
-| `storage`       | No          | Objeto con los datos de almacenamiento.                                        |
+| `metadata`      | No | Objeto JSON con pares nombre/valor. |
+| `metadata_types` | No | Mapa opcional de claves de `metadata` a `date` o `datetime`. |
+| `storage_uri`   | No | Referencia HTTPS o S3. |
 
-El objeto `storage` admite los siguientes campos:
+Se conservan los códigos históricos `type` y `status` como entradas alternativas y los campos históricos del objeto `storage` por compatibilidad.
 
-- `s3_uri`: referencia al objeto o carpeta existente en S3. No puede duplicarse.
-- `file_format`: formato del archivo.
-- `size_bytes`: tamaño total en bytes.
-- `file_count`: cantidad de archivos.
+Para `date` usa `AAAA-MM-DD`. Para `datetime` usa ISO 8601 con `Z` o un desfase explícito. Solo se tipan las claves declaradas en `metadata_types`. Las cadenas históricas conservan su valor. En PATCH puedes enviar únicamente `metadata_types` para tipar valores existentes. Envía `{}` en ese campo para retirar todas las declaraciones de tipo.
 
 **Ejemplo de solicitud (JSON):**
 
@@ -294,19 +287,15 @@ El objeto `storage` admite los siguientes campos:
   "status": "active",
   "owner": 3,
   "description": "Grabaciones acústicas de camarón",
-  "species": "Penaeus vannamei",
-  "farm": "Camaronera Norte",
-  "pool": "Piscina A-3",
-  "capture_date": "2026-10-15",
-  "type_metadata": {
-    "sample_rate": 44100,
-    "microphone": "Hidrofono"
+  "storage_uri": "s3://biogestor-data/audio/batch-001/",
+  "metadata": {
+    "capture_date": "2026-10-15",
+    "captured_at": "2026-10-15T14:30:00-05:00",
+    "sample_rate": 44100
   },
-  "storage": {
-    "s3_uri": "s3://biogestor-data/audio/batch-001/",
-    "file_format": ".WAV",
-    "size_bytes": 4700000,
-    "file_count": 25
+  "metadata_types": {
+    "capture_date": "date",
+    "captured_at": "datetime"
   }
 }
 ```
@@ -357,8 +346,8 @@ Authorization: Bearer <access_token>
 
 Permite consultar, actualizar y eliminar un dataset existente. Todos los métodos requieren un access token JWT válido.
 
-- **GET:** devuelve los campos del catálogo, metadata y almacenamiento.
-- **PUT:** reemplaza los datos editables del dataset. Requiere los campos obligatorios `name` y `type`.
+- **GET:** devuelve los campos del catálogo, `metadata`, `metadata_types`, `storage_uri` y los datos históricos.
+- **PUT:** reemplaza los datos editables del dataset. Requiere `name` y uno entre `type_id` y `type`.
 - **PATCH:** permite actualizar parcialmente un dataset, modificando únicamente los campos enviados.
 - **DELETE:** elimina el registro del dataset en PostgreSQL y responde HTTP 204 sin contenido.
 
@@ -381,6 +370,13 @@ Las operaciones PUT, PATCH y DELETE solamente están habilitadas cuando `DEBUG=T
     "name": "Dra. Ana Lima"
   },
   "created_at": "2026-10-28T22:51:18.551016-05:00",
+  "storage_uri": "s3://biogestor-data/tilapia/audio/batch-001/",
+  "metadata": {
+    "capture_date": "2024-10-12"
+  },
+  "metadata_types": {
+    "capture_date": "date"
+  },
   "species": "Tilapia (Oreochromis niloticus)",
   "farm": "Aquamar Norte",
   "pool": "Piscina A-3",
@@ -483,7 +479,7 @@ Además, cada operación se autoriza según el rol del usuario (ver [Permisos po
 
 ## Versiones de datasets
 
-`DatasetVersion` registra una instantánea de un dataset existente. Tiene un UUID propio y un `version_number` positivo, único dentro del dataset. PostgreSQL protege el vínculo con el dataset y el perfil que registró la versión. Las versiones se registran y consultan como recursos inmutables.
+`DatasetVersion` registra una instantánea de un dataset existente. Tiene un UUID propio, una etiqueta textual y un número interno positivo, únicos dentro del dataset. Se puede consultar o eliminar una versión sin vínculos.
 
 En `.env`, configura `BIOGESTOR_DATASET_VERSION_S3_BUCKETS` con los buckets autorizados, separados por comas. Después aplica la migración y ejecuta las pruebas en una base PostgreSQL de desarrollo.
 
@@ -497,10 +493,11 @@ docker compose exec backend python manage.py test apps.datasets.tests.test_versi
 | `POST` | `/api/v1/datasets/{dataset_id}/versions/` | `201` con la versión creada y `Location` con su ruta. |
 | `GET` | `/api/v1/datasets/{dataset_id}/versions/` | `200` con `items` y `next_cursor`. |
 | `GET` | `/api/v1/datasets/{dataset_id}/versions/{dataset_version_id}/` | `200` con el detalle de la versión. |
+| `DELETE` | `/api/v1/datasets/{dataset_id}/versions/{dataset_version_id}/` | `204` si la versión no tiene vínculos. |
 
-Las tres operaciones usan JWT Bearer y se autorizan según la [matriz de permisos por rol](#permisos-por-rol) (recurso `dataset_versions`). El registro requiere un perfil `administrator` activo y toma `created_by_id` del token; con otro rol responde `403`. La lista ordena de más reciente a más antigua. Usa `limit` entre 1 y 100 (20 por defecto) y pasa `next_cursor` como `cursor` en la página siguiente del mismo dataset.
+Las operaciones usan JWT Bearer y se autorizan según la [matriz de permisos por rol](#permisos-por-rol) (recurso `dataset_versions`). El registro toma `created_by_id` del token. La lista ordena de más reciente a más antigua. Usa `limit` entre 1 y 100 (20 por defecto) y pasa `next_cursor` como `cursor` en la página siguiente del mismo dataset.
 
-El alta requiere `version_number`, `storage_uri` y `checksum`. `metadata` es un objeto JSON opcional con valor inicial `{}`. `storage_uri` identifica un objeto o manifiesto mediante `s3://<bucket>/<clave>`. La clave incluye un segmento `v<version_number>` antes del archivo. El publicador calcula `checksum` como SHA-256 de los bytes de ese objeto en hexadecimal minúsculo. El alta almacena y valida los metadatos sin descargar el objeto.
+El alta requiere `storage_uri` y al menos uno entre `version_label` y `version_number`. La referencia admite HTTPS o S3 en un bucket autorizado. `metadata` es opcional y tiene valor inicial `{}`. Si se incluye `checksum`, debe ser un SHA-256 hexadecimal en minúsculas.
 
 Ejemplo con el dataset `42` y valores de almacenamiento ficticios.
 
@@ -513,7 +510,7 @@ Ejemplo con el dataset `42` y valores de almacenamiento ficticios.
 }
 ```
 
-Un `409` identifica un número de versión duplicado para ese dataset, un `422` indica datos de alta inválidos y un `404` indica que el recurso no existe bajo el padre solicitado. Los errores de las operaciones nuevas usan `application/problem+json`.
+La lista y el detalle incluyen `has_links`. Un `409` indica un número o etiqueta duplicados en el alta, o vínculos activos al intentar eliminar. El borrado se limita al registro de la versión. Un `404` indica que el recurso no existe bajo el padre solicitado. Los errores usan `application/problem+json`.
 
 ## Catálogo de modelos de ML
 
@@ -530,10 +527,12 @@ Todas las operaciones requieren un JWT Bearer y un perfil administrador activo.
 
 La lista ordena por fecha de creación e identificador descendentes. Admite `limit` entre 1 y 100 (20 por defecto). Para avanzar, envía `next_cursor` como `cursor` en la siguiente petición.
 
-Para crear el modelo, envía `slug`, `name` y `type`. El slug admite minúsculas ASCII, números y guiones entre bloques. El tipo puede ser `classification`, `regression`, `detection`, `segmentation` o `tracking`. Los campos `description`, `category` (`statistical` o `computational`) y `owner_id` (id de un perfil activo) son opcionales y admiten `null`. Los valores ausentes se omiten de la respuesta.
+Para crear el modelo, envía `slug`, `name` y `type_id`. Los campos `subtype_id`, `description` y `owner_id` son opcionales. Consulta `/api/v1/catalogs/model_type/` y `/api/v1/catalogs/model_subtype/?type_id=<UUID>` para obtener los IDs. El subtipo debe pertenecer al tipo elegido. Computacional y Estadístico son tipos. Clasificación, Detección y Segmentación son ejemplos de subtipos.
+
+Las categorías anteriores se conservan como datos históricos en PostgreSQL. El contrato vigente usa `type_id`, `subtype_id`, `type_name` y `subtype_name`. El campo legado `type` mantiene compatibilidad con los códigos anteriores.
 
 ```json
-{"slug": "clasificador-demo", "name": "Clasificador demo", "type": "classification"}
+{"slug": "clasificador-demo", "name": "Clasificador demo", "type_id": "<UUID de tipo>", "subtype_id": "<UUID de subtipo>"}
 ```
 
 `PUT` requiere los mismos campos que `POST` y limpia los opcionales omitidos. `PATCH` conserva los campos omitidos. El UUID, el slug y la fecha de creación permanecen fijos.
@@ -551,14 +550,15 @@ Todas las rutas requieren JWT Bearer y un perfil administrador activo.
 | `GET` | `/api/v1/models/{model_id}/versions/` | `200` con `items` y `next_cursor`. |
 | `POST` | `/api/v1/models/{model_id}/versions/` | `201` con la versión registrada y la cabecera `Location`. |
 | `GET` | `/api/v1/models/{model_id}/versions/{model_version_id}/` | `200` con la versión del modelo indicado. |
+| `DELETE` | `/api/v1/models/{model_id}/versions/{model_version_id}/` | `204` si la versión no tiene vínculos. |
 
 La lista ordena por fecha de creación e identificador descendentes. Admite `limit` entre 1 y 100 (20 por defecto) y `cursor` para continuar en el mismo modelo.
 
-El alta requiere `version_number`, `artifact_uri`, `checksum` y `dataset_usages`. La URI debe identificar un objeto S3 en un bucket configurado en `BIOGESTOR_DATASET_VERSION_S3_BUCKETS`, la misma configuración usada por las versiones de datasets, e incluir el segmento `v<N>` antes del archivo, donde `N` es el número de versión. La API registra la referencia y el checksum SHA-256 suministrado sin descargar el objeto.
+El alta requiere `artifact_uri`, al menos uno entre `version_label` y `version_number`, y `dataset_usages`. Admite referencias HTTPS o S3 en un bucket autorizado. `algorithm`, `status_id` y `checksum` son opcionales. El catálogo `model_status` ofrece los UUID de estado.
 
 ```json
 {
-  "version_number": 1,
+  "version_label": "revision-diciembre",
   "artifact_uri": "s3://biogestor-seed/models/clasificador-demo/v1/model.bin",
   "checksum": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
   "dataset_usages": [
@@ -567,9 +567,9 @@ El alta requiere `version_number`, `artifact_uri`, `checksum` y `dataset_usages`
 }
 ```
 
-Sustituye el UUID del ejemplo por el de una versión de dataset registrada. Cada versión de dataset puede aparecer una vez en la petición y al menos un vínculo debe tener el uso `training`. La versión y sus vínculos se guardan en la misma transacción. Los campos de metadatos de una versión (`version_label`, `algorithm`, `status`, `metrics` y `parameters`) pertenecen a otra etapa del flujo y no se aceptan al registrar el artefacto.
+Sustituye el UUID del ejemplo por el de una versión de dataset registrada. Cada versión de dataset puede aparecer una vez en la petición y al menos un vínculo debe tener el uso `training`. La versión y sus vínculos se guardan en la misma transacción. `metrics` y `parameters` históricos se consultan en la respuesta.
 
-La API devuelve `409` si el número ya existe para ese modelo, `422` si la referencia o los vínculos son inválidos y `404` si la versión solicitada no pertenece al modelo indicado.
+La API devuelve `409` por un número o etiqueta duplicados en el alta, o al intentar eliminar una versión vinculada. La eliminación se limita al registro de la versión y aplica a registros preexistentes sin vínculos, pues el alta actual exige entrenamiento.
 
 ### Modelos vinculados a un dataset
 
@@ -886,4 +886,4 @@ En un entorno que no sea de desarrollo debe configurarse una clave segura, desha
 
 Incluye el proyecto Django, la estructura modular base, variables de entorno de ejemplo, configuración de PostgreSQL, endpoints de estado de la aplicación y de la base de datos, los modelos de dominio `User`, `Dataset` y `DatasetVersion` con sus migraciones, los endpoints autenticados de catálogo y versionamiento de datasets, el CRUD del catálogo de modelos de ML, la lista autenticada de usuarios activos, autenticación JWT con cookie HttpOnly de refresh, protección CSRF, el comando `seed_data` de datos semilla de desarrollo, pruebas automatizadas y documentación de ejecución.
 
-Quedan pendientes el resto de modelos de dominio, los roles adicionales al administrador, la transferencia de archivos a S3, el contrato de ingesta de BioDynamics y el despliegue de producción.
+Quedan pendientes los roles adicionales al administrador, la configuración de métricas por modelo, la ingestión de resultados de BioDynamics y el despliegue de producción. El catálogo registra referencias a archivos externos.
