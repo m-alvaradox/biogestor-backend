@@ -112,6 +112,10 @@ class ModelAPITests(APITestCase):
         dataset = Dataset.objects.create(name="Audios", type="audio")
         first = self.create_snapshot(dataset, 1)
         second = self.create_snapshot(dataset, 2)
+        first.version_label = "corte-junio"
+        first.save(update_fields=["version_label"])
+        second.version_label = "v2.0.1"
+        second.save(update_fields=["version_label"])
         entry = CatalogEntry.objects.create(category="model_status", name="En revisión")
         inactive = CatalogEntry.objects.create(
             category="model_status", name="Retirado", is_active=False
@@ -147,7 +151,19 @@ class ModelAPITests(APITestCase):
         self.assertIsNone(version["status"])
         self.assertIsNone(version["checksum"])
         self.assertEqual(version["algorithm"], payload["algorithm"])
-        self.assertCountEqual(version["dataset_usages"], usages)
+        self.assertCountEqual(
+            version["dataset_usages"],
+            [
+                {
+                    **usage,
+                    "dataset_version_number": snapshot.version_number,
+                    "dataset_version_label": snapshot.version_label,
+                    "dataset": {"id": dataset.pk, "name": dataset.name},
+                }
+                for usage, snapshot in zip(usages, (first, second), strict=True)
+            ],
+        )
+        self.assertEqual(version["metrics"], {})
         self.assertEqual(self.client.get(response["Location"]).json(), version)
 
         default = self.client.post(
@@ -212,7 +228,15 @@ class ModelAPITests(APITestCase):
         self.assertEqual(items[0]["artifact_uri"], expected.artifact_uri)
         self.assertEqual(
             items[0]["dataset_usages"],
-            [{"dataset_version_id": str(snapshot.pk), "usage_type": "training"}],
+            [
+                {
+                    "dataset_version_id": str(snapshot.pk),
+                    "dataset_version_number": 1,
+                    "dataset_version_label": "v1",
+                    "dataset": {"id": dataset.pk, "name": dataset.name},
+                    "usage_type": "training",
+                }
+            ],
         )
 
     @override_settings(DATASET_VERSION_ALLOWED_S3_BUCKETS={"biogestor-seed"})
@@ -1213,6 +1237,8 @@ class ModelAPITests(APITestCase):
         dataset = Dataset.objects.create(name="Audios de prueba", type=Dataset.DatasetType.AUDIO)
         other_dataset = Dataset.objects.create(name="Otros audios", type=Dataset.DatasetType.AUDIO)
         first, second = self.create_snapshot(dataset, 1), self.create_snapshot(dataset, 2)
+        second.version_label = "revision-diciembre"
+        second.save(update_fields=["version_label"])
         foreign = self.create_snapshot(other_dataset, 1)
         model = Model.objects.create(**PAYLOAD)
         other = Model.objects.create(**{**PAYLOAD, "slug": "otro-modelo", "name": "Otro"})
@@ -1222,6 +1248,7 @@ class ModelAPITests(APITestCase):
             [(second, "test"), (first, "training"), (foreign, "validation")],
             version_label="1.0.0",
             status="approved",
+            metrics={"accuracy": 0.943},
         )
         self.create_linked_version(other, 1, [(foreign, "training")])
 
@@ -1236,6 +1263,7 @@ class ModelAPITests(APITestCase):
         self.assertEqual(item["version_number"], 1)
         self.assertEqual(item["version_label"], "1.0.0")
         self.assertEqual(item["status"], "approved")
+        self.assertNotIn("metrics", item)
         self.assertEqual(item["model"], {"id": str(model.pk), "name": model.name})
         self.assertEqual(
             item["dataset_usages"],
@@ -1249,7 +1277,7 @@ class ModelAPITests(APITestCase):
                 {
                     "dataset_version_id": str(second.pk),
                     "dataset_version_number": 2,
-                    "dataset_version_label": "v2",
+                    "dataset_version_label": "revision-diciembre",
                     "usage_type": "test",
                 },
             ],

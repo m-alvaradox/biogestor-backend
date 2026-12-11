@@ -225,9 +225,24 @@ class ModelSerializer(serializers.ModelSerializer):
         return data
 
 
-class DatasetUsageReadSerializer(serializers.Serializer):
+class LinkedDatasetUsageSerializer(serializers.Serializer):
     dataset_version_id = serializers.UUIDField(read_only=True)
+    dataset_version_number = serializers.IntegerField(
+        source="dataset_version.version_number", read_only=True
+    )
+    dataset_version_label = serializers.CharField(
+        source="dataset_version.version_label", read_only=True
+    )
     usage_type = serializers.CharField(read_only=True)
+
+
+class LinkedDatasetSerializer(serializers.Serializer):
+    id = serializers.IntegerField(read_only=True)
+    name = serializers.CharField(read_only=True)
+
+
+class DatasetUsageReadSerializer(LinkedDatasetUsageSerializer):
+    dataset = LinkedDatasetSerializer(source="dataset_version.dataset", read_only=True)
 
 
 class ModelVersionSerializer(serializers.ModelSerializer):
@@ -260,17 +275,6 @@ class ModelVersionSerializer(serializers.ModelSerializer):
 class LinkedModelSerializer(serializers.Serializer):
     id = serializers.UUIDField(read_only=True)
     name = serializers.CharField(read_only=True)
-
-
-class LinkedDatasetUsageSerializer(serializers.Serializer):
-    dataset_version_id = serializers.UUIDField(read_only=True)
-    dataset_version_number = serializers.IntegerField(
-        source="dataset_version.version_number", read_only=True
-    )
-    dataset_version_label = serializers.CharField(
-        source="dataset_version.version_label", read_only=True
-    )
-    usage_type = serializers.CharField(read_only=True)
 
 
 class DatasetLinkedModelVersionSerializer(serializers.ModelSerializer):

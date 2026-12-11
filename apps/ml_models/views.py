@@ -3,7 +3,7 @@ from uuid import UUID
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, connection, transaction
-from django.db.models import Max, Prefetch, ProtectedError
+from django.db.models import Max, Prefetch, ProtectedError, prefetch_related_objects
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.exceptions import APIException, NotAuthenticated, ParseError, ValidationError
@@ -152,10 +152,18 @@ def _parse_uuid(value, field="model_id"):
     return identifier
 
 
+VERSION_DATASET_USAGES = Prefetch(
+    "dataset_usages",
+    queryset=ModelVersionDatasetVersion.objects.select_related("dataset_version__dataset").order_by(
+        "pk"
+    ),
+)
+
+
 class ModelVersionListView(ModelAPIView):
     def get(self, request, model_id):
         model = get_object_or_404(self.get_queryset(), pk=_parse_uuid(model_id))
-        versions = model.versions.prefetch_related("dataset_usages")
+        versions = model.versions.prefetch_related(VERSION_DATASET_USAGES)
         params = request.query_params.copy()
         statuses = params.pop("status", [])
         status_ids = params.pop("status_id", [])
@@ -254,6 +262,7 @@ class ModelVersionListView(ModelAPIView):
                 raise
             raise ModelConflict("El número de versión ya existe para este modelo.") from error
 
+        prefetch_related_objects([version], VERSION_DATASET_USAGES)
         return Response(
             ModelVersionSerializer(version).data,
             status=status.HTTP_201_CREATED,
@@ -264,7 +273,7 @@ class ModelVersionListView(ModelAPIView):
 class ModelVersionDetailView(ModelAPIView):
     def get(self, request, model_id, model_version_id):
         version = get_object_or_404(
-            ModelVersion.objects.prefetch_related("dataset_usages"),
+            ModelVersion.objects.prefetch_related(VERSION_DATASET_USAGES),
             model_id=_parse_uuid(model_id),
             pk=_parse_uuid(model_version_id, field="model_version_id"),
         )
