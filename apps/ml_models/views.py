@@ -85,7 +85,9 @@ class ModelAPIView(ProblemDetailsMixin, GenericAPIView):
 class ModelListView(ModelAPIView):
     def get(self, request):
         page, next_cursor = keyset_page(
-            self.get_queryset(), request.query_params, salt="biogestor.models.cursor"
+            self.get_queryset().select_related("type_entry", "subtype_entry"),
+            request.query_params,
+            salt="biogestor.models.cursor",
         )
         return Response(
             {"items": ModelSerializer(page, many=True).data, "next_cursor": next_cursor}
@@ -114,6 +116,8 @@ class ModelDetailView(ModelAPIView):
         queryset = self.get_queryset()
         if lock:
             queryset = queryset.select_for_update()
+        else:
+            queryset = queryset.select_related("type_entry", "subtype_entry")
         model = get_object_or_404(queryset, pk=model_id)
         self.check_object_permissions(self.request, model)
         return model

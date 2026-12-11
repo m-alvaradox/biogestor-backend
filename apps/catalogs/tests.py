@@ -4,20 +4,18 @@ from django.db.migrations.executor import MigrationExecutor
 from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
 
+from apps.ml_models.catalog_defaults import ensure_model_catalog, model_type_id
 from apps.users.testing import AuthenticatedAPITestCase
 
 from .models import CatalogEntry
 
 
 def create_model_types():
-    for index, name in enumerate(
-        ("Classification", "Regression", "Detection", "Segmentation", "Tracking"),
-        start=1,
-    ):
+    ensure_model_catalog(CatalogEntry.objects)
+    for code in ("classification", "regression", "detection", "segmentation", "tracking"):
         CatalogEntry.objects.get_or_create(
-            category=CatalogEntry.Category.MODEL_TYPE,
-            name=name,
-            defaults={"sort_order": index * 10},
+            pk=model_type_id(code),
+            defaults={"category": CatalogEntry.Category.MODEL_TYPE, "name": code.title()},
         )
 
 
@@ -26,14 +24,16 @@ class CatalogEntryModelTests(TestCase):
         create_model_types()
 
     def test_seeded_model_types_are_active_and_have_stable_ids(self):
-        entries = CatalogEntry.objects.filter(category=CatalogEntry.Category.MODEL_TYPE)
+        entries = CatalogEntry.objects.filter(
+            pk__in=[model_type_id("computational"), model_type_id("statistical")]
+        )
 
-        self.assertEqual(entries.count(), 5)
+        self.assertEqual(entries.count(), 2)
         self.assertEqual(
             set(entries.values_list("name", flat=True)),
-            {"Classification", "Regression", "Detection", "Segmentation", "Tracking"},
+            {"Computacional", "Estadístico"},
         )
-        self.assertEqual(entries.filter(is_active=True).count(), 5)
+        self.assertEqual(entries.filter(is_active=True).count(), 2)
 
     def test_subtype_requires_model_type_parent(self):
         model_type = CatalogEntry.objects.get(name="Classification")
@@ -109,12 +109,12 @@ class CatalogEntryApiTests(AuthenticatedAPITestCase):
 
         self.assertEqual(response.status_code, 200)
         items = response.json()["items"]
-        self.assertEqual(len(items), 5)
+        self.assertEqual({item["name"] for item in items}, {"Computacional", "Estadístico"})
         self.assertTrue(all(item["is_active"] for item in items))
         self.assertTrue(all(item["parent_id"] is None for item in items))
 
     def test_filters_subtypes_by_type_and_inactive_state(self):
-        model_type = CatalogEntry.objects.get(name="Classification")
+        model_type = CatalogEntry.objects.create(category="model_type", name="Neuronal")
         active = CatalogEntry.objects.create(
             category=CatalogEntry.Category.MODEL_SUBTYPE,
             name="Active subtype",
@@ -127,7 +127,7 @@ class CatalogEntryApiTests(AuthenticatedAPITestCase):
             parent=model_type,
             is_active=False,
         )
-        other_type = CatalogEntry.objects.get(name="Regression")
+        other_type = CatalogEntry.objects.get(name="Estadístico")
         CatalogEntry.objects.create(
             category=CatalogEntry.Category.MODEL_SUBTYPE,
             name="Other subtype",
@@ -242,14 +242,15 @@ class CatalogEntryMigrationTests(TransactionTestCase):
         executor.migrate([self.migrate_from])
         old_apps = executor.loader.project_state([self.migrate_from]).apps
         CatalogEntry = old_apps.get_model("catalogs", "CatalogEntry")
-        self.assertFalse(CatalogEntry.objects.exists())
+        old_seed_names = {"Classification", "Regression", "Detection", "Segmentation", "Tracking"}
+        self.assertFalse(CatalogEntry.objects.filter(name__in=old_seed_names).exists())
 
         executor = MigrationExecutor(connection)
         executor.migrate([self.migrate_to])
         apps = executor.loader.project_state([self.migrate_to]).apps
         CatalogEntry = apps.get_model("catalogs", "CatalogEntry")
 
-        entries = CatalogEntry.objects.filter(category="model_type")
+        entries = CatalogEntry.objects.filter(category="model_type", name__in=old_seed_names)
         self.assertEqual(entries.count(), 5)
         self.assertEqual(len({entry.pk for entry in entries}), 5)
 

@@ -1,5 +1,4 @@
 from datetime import UTC
-from uuid import NAMESPACE_URL, uuid5
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import RegexValidator
@@ -14,6 +13,7 @@ from apps.datasets.validators import (
 )
 from apps.users.models import User
 
+from .catalog_defaults import LEGACY_MODEL_TYPE_IDS, find_model_type, legacy_subtype
 from .models import (
     MODEL_STATUS_CODES,
     MODEL_STATUS_IDS,
@@ -23,11 +23,6 @@ from .models import (
     ModelVersion,
     ModelVersionDatasetVersion,
 )
-
-MODEL_TYPE_CODES = {
-    uuid5(NAMESPACE_URL, f"biogestor:model_type:{code}"): code
-    for code in ("classification", "regression", "detection", "segmentation", "tracking")
-}
 
 
 class ProfileIdField(serializers.IntegerField):
@@ -55,9 +50,6 @@ class ModelWriteSerializer(serializers.Serializer):
     type = serializers.ChoiceField(choices=Model.Type.choices, required=False)
     type_id = serializers.UUIDField(required=False)
     subtype_id = serializers.UUIDField(required=False, allow_null=True)
-    category = serializers.ChoiceField(
-        choices=Model.Category.choices, default=None, allow_null=True
-    )
     description = JsonTextField(
         max_length=2000, trim_whitespace=False, default=None, allow_null=True
     )
@@ -86,10 +78,33 @@ class ModelWriteSerializer(serializers.Serializer):
         return value
 
     def validate(self, attrs):
+        legacy_code = attrs.get("type")
+        historical_alias_id = None
+        if legacy_code is not None:
+            unclassified = find_model_type(CatalogEntry.objects, "unclassified")
+            historical_alias_id = unclassified.pk if unclassified is not None else None
+            if "type_id" not in attrs:
+                if unclassified is None:
+                    raise serializers.ValidationError({"type_id": ["Indica un tipo del catálogo."]})
+                attrs["type_id"] = unclassified.pk
+                if self.instance is not None:
+                    current = self.instance.type_entry_id
+                    if legacy_subtype(CatalogEntry.objects, current, legacy_code) is not None:
+                        attrs["type_id"] = current
+            legacy_entry = legacy_subtype(CatalogEntry.objects, attrs["type_id"], legacy_code)
+            if legacy_entry is None:
+                raise serializers.ValidationError({"type_id": ["No corresponde al type indicado."]})
+            if "subtype_id" in attrs and attrs["subtype_id"] != legacy_entry.pk:
+                raise serializers.ValidationError(
+                    {"subtype_id": ["No corresponde al type indicado."]}
+                )
+            attrs["subtype_id"] = legacy_entry.pk
+
         type_was_provided = "type" in attrs or "type_id" in attrs
         subtype_was_provided = "subtype_id" in attrs
 
         type_entry = None
+        historical_alias = False
         if "type_id" in attrs:
             type_entry = CatalogEntry.objects.filter(
                 pk=attrs["type_id"],
@@ -99,35 +114,15 @@ class ModelWriteSerializer(serializers.Serializer):
                 raise serializers.ValidationError(
                     {"type_id": ["Debe pertenecer al catálogo model_type."]}
                 )
-        elif "type" in attrs:
-            type_id = uuid5(NAMESPACE_URL, f"biogestor:model_type:{attrs['type']}")
-            type_entry = CatalogEntry.objects.filter(
-                pk=type_id,
-                category=CatalogEntry.Category.MODEL_TYPE,
-            ).first()
-            if type_entry is None:
-                raise serializers.ValidationError(
-                    {"type": ["El tipo no existe en el catálogo model_type."]}
-                )
-
-        if "type" in attrs and "type_id" in attrs:
-            legacy_type_id = uuid5(
-                NAMESPACE_URL,
-                f"biogestor:model_type:{attrs['type']}",
-            )
-            if legacy_type_id != attrs["type_id"]:
-                raise serializers.ValidationError({"type_id": ["No corresponde al type indicado."]})
-
         if type_entry is not None:
-            type_code = MODEL_TYPE_CODES.get(type_entry.pk)
-            if not type_entry.is_active and (
-                self.instance is None or self.instance.type_entry_id != type_entry.pk
-            ):
+            historical_alias = type_entry.pk == historical_alias_id
+            inactive = not type_entry.is_active or type_entry.pk in LEGACY_MODEL_TYPE_IDS
+            retained = self.instance is not None and self.instance.type_entry_id == type_entry.pk
+            if inactive and not historical_alias and not retained:
                 raise serializers.ValidationError(
                     {"type_id": ["El tipo seleccionado está inactivo."]}
                 )
             attrs["type_entry_id"] = type_entry.pk
-            attrs["type"] = type_code
 
         if not type_was_provided and (self.instance is None or not self.partial):
             raise serializers.ValidationError({"type_id": ["Indica type_id o type."]})
@@ -149,8 +144,10 @@ class ModelWriteSerializer(serializers.Serializer):
                 raise serializers.ValidationError(
                     {"subtype_id": ["El subtipo no pertenece al tipo seleccionado."]}
                 )
-            if not subtype_entry.is_active and (
-                self.instance is None or self.instance.subtype_entry_id != subtype_entry.pk
+            if (
+                not subtype_entry.is_active
+                and not historical_alias
+                and (self.instance is None or self.instance.subtype_entry_id != subtype_entry.pk)
             ):
                 raise serializers.ValidationError(
                     {"subtype_id": ["El subtipo seleccionado está inactivo."]}
@@ -179,6 +176,15 @@ class ModelWriteSerializer(serializers.Serializer):
 
         attrs.pop("type_id", None)
         attrs.pop("subtype_id", None)
+        if (
+            legacy_code is None
+            and self.instance is not None
+            and any(
+                field in attrs and getattr(self.instance, field) != attrs[field]
+                for field in ("type_entry_id", "subtype_entry_id")
+            )
+        ):
+            attrs["type"] = None
         return attrs
 
     def create(self, validated_data):
@@ -196,6 +202,10 @@ class ModelSerializer(serializers.ModelSerializer):
     owner_id = serializers.IntegerField(read_only=True)
     type_id = serializers.UUIDField(source="type_entry_id", read_only=True)
     subtype_id = serializers.UUIDField(source="subtype_entry_id", read_only=True)
+    type_name = serializers.CharField(source="type_entry.name", read_only=True)
+    subtype_name = serializers.CharField(
+        source="subtype_entry.name", read_only=True, allow_null=True
+    )
     created_at = serializers.SerializerMethodField()
 
     class Meta:
@@ -207,7 +217,8 @@ class ModelSerializer(serializers.ModelSerializer):
             "type",
             "type_id",
             "subtype_id",
-            "category",
+            "type_name",
+            "subtype_name",
             "description",
             "owner_id",
             "created_at",
@@ -219,7 +230,7 @@ class ModelSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
-        for field in ("category", "description", "owner_id"):
+        for field in ("description", "owner_id"):
             if data[field] is None:
                 del data[field]
         return data

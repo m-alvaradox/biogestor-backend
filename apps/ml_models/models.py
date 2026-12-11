@@ -84,7 +84,9 @@ class Model(models.Model):
         related_name="ml_models",
         limit_choices_to={"status": "active"},
     )
+    # Preserved for historical records. Model writes now use the catalog relations.
     category = models.CharField(max_length=20, choices=Category.choices, null=True, blank=True)
+    legacy_catalog_assignment = models.JSONField(default=dict, blank=True, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

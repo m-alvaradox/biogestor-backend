@@ -10,6 +10,7 @@ from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 
 from apps.core.problems import ProblemDetailsMixin
+from apps.ml_models.catalog_defaults import LEGACY_MODEL_TYPE_IDS
 from apps.users.permissions import HasRolePermission, Resource
 
 from .models import CatalogEntry
@@ -47,7 +48,11 @@ class CatalogEntryListView(ProblemDetailsMixin, GenericAPIView):
 
         queryset = self.get_queryset().filter(category=category)
         if include_inactive == "false":
-            queryset = queryset.filter(is_active=True)
+            queryset = (
+                queryset.filter(is_active=True)
+                .exclude(pk__in=LEGACY_MODEL_TYPE_IDS)
+                .exclude(parent_id__in=LEGACY_MODEL_TYPE_IDS)
+            )
 
         type_id = request.query_params.get("type_id")
         if type_id is not None:

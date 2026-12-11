@@ -12,7 +12,6 @@ No incluye contraseñas, tokens ni credenciales.
 
 import hashlib
 from datetime import date, datetime, timezone
-from uuid import NAMESPACE_URL, uuid5
 
 from django.apps import apps
 from django.conf import settings
@@ -21,6 +20,7 @@ from django.db import transaction
 
 from apps.catalogs.defaults import dataset_label_id
 from apps.datasets.models import Dataset
+from apps.ml_models.catalog_defaults import ensure_model_catalog, find_model_type, legacy_subtype
 from apps.ml_models.models import MODEL_STATUS_IDS
 from apps.users.models import User
 
@@ -429,33 +429,15 @@ def seed_ml_models():
     catalog_entry = get_model_or_none("catalog_entry")
     if catalog_entry is None:
         return None
-    model_types = (
-        ("classification", "Classification", 10),
-        ("regression", "Regression", 20),
-        ("detection", "Detection", 30),
-        ("segmentation", "Segmentation", 40),
-        ("tracking", "Tracking", 50),
-    )
-    for code, name, sort_order in model_types:
-        catalog_entry.objects.update_or_create(
-            id=uuid5(NAMESPACE_URL, f"biogestor:model_type:{code}"),
-            defaults={
-                "category": "model_type",
-                "name": name,
-                "parent_id": None,
-                "is_active": True,
-                "sort_order": sort_order,
-            },
-        )
+    ensure_model_catalog(catalog_entry.objects)
+    parent = find_model_type(catalog_entry.objects, "computational")
     created_count = 0
     for data in ML_MODELS:
         data = dict(data)
         slug = data.pop("slug")
         data["owner"] = user(data.pop("owner_email"))
-        data["type_entry_id"] = uuid5(
-            NAMESPACE_URL,
-            f"biogestor:model_type:{data['type']}",
-        )
+        data["type_entry_id"] = parent.pk
+        data["subtype_entry_id"] = legacy_subtype(catalog_entry.objects, parent.pk, data["type"]).pk
         _, created = ml_model.objects.update_or_create(slug=slug, defaults=data)
         created_count += created
     return created_count, len(ML_MODELS)

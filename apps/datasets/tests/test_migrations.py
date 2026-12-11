@@ -9,6 +9,7 @@ from rest_framework.test import APIClient
 
 from apps.catalogs.defaults import DATASET_CATALOG_DEFAULTS, dataset_label_id
 from apps.datasets.serializers import DatasetUpdateSerializer
+from apps.ml_models.catalog_defaults import model_type_id
 from apps.ml_models.models import MODEL_STATUS_IDS
 from apps.users.models import User
 
@@ -96,6 +97,8 @@ class Adp12UpgradeTests(TransactionTestCase):
 
         model = current_apps.get_model("ml_models", "Model").objects.get(pk=MODEL_ID)
         self.assertEqual(model.category, "computational")
+        self.assertEqual(model.type_entry.name, "Computacional")
+        self.assertEqual(model.subtype_entry.name, "Clasificación")
         self.assertIsNone(model.owner_id)
         version = model.versions.get(pk=MODEL_VERSION_ID)
         self.assertEqual(version.version_label, "2.1.0")
@@ -115,6 +118,58 @@ class Adp12UpgradeTests(TransactionTestCase):
             ),
             [(SNAPSHOT_IDS[0], "v1", "1" * 64), (SNAPSHOT_IDS[1], "v2", "2" * 64)],
         )
+
+
+@tag("migration_executor")
+class ModelTaxonomyMigrationTests(TransactionTestCase):
+    def test_migrates_legacy_types_and_preserves_custom_and_unclassified_assignments(self):
+        restore_latest_migrations_after_test(self)
+        old_target = [("ml_models", "0013_finalize_modelversion_status")]
+        executor = MigrationExecutor(connection)
+        executor.migrate(old_target)
+        old_apps = executor.loader.project_state(old_target).apps
+        CatalogEntry = old_apps.get_model("catalogs", "CatalogEntry")
+        Model = old_apps.get_model("ml_models", "Model")
+        legacy_type, _ = CatalogEntry.objects.get_or_create(
+            pk=model_type_id("detection"),
+            defaults={"category": "model_type", "name": "Detection"},
+        )
+        custom_subtype = CatalogEntry.objects.create(
+            category="model_subtype", parent=legacy_type, name="Detección acústica", is_active=False
+        )
+        assigned = Model.objects.create(
+            slug="assigned",
+            name="Asignado",
+            category="statistical",
+            type="detection",
+            type_entry=legacy_type,
+            subtype_entry=custom_subtype,
+        )
+        unknown = Model.objects.create(
+            slug="unknown", name="Sin categoría", type="detection", type_entry=legacy_type
+        )
+        custom_type = CatalogEntry.objects.create(category="model_type", name="Neuronal")
+        custom = Model.objects.create(
+            slug="custom", name="Personalizado", category="computational", type_entry=custom_type
+        )
+
+        new_target = [("ml_models", "0015_model_type_subtype_taxonomy")]
+        executor = MigrationExecutor(connection)
+        executor.migrate(new_target)
+        new_apps = executor.loader.project_state(new_target).apps
+        Model = new_apps.get_model("ml_models", "Model")
+        history = Model.objects.get(pk=assigned.pk)
+        self.assertEqual(history.category, "statistical")
+        self.assertEqual(history.type_entry.name, "Estadístico")
+        self.assertEqual(history.subtype_entry.name, custom_subtype.name)
+        self.assertFalse(history.subtype_entry.is_active)
+        self.assertEqual(history.subtype_entry.parent_id, history.type_entry_id)
+        self.assertEqual(history.legacy_catalog_assignment["subtype_id"], str(custom_subtype.pk))
+        fallback = Model.objects.get(pk=unknown.pk)
+        self.assertEqual(fallback.type_entry.name, "Sin tipo histórico")
+        self.assertFalse(fallback.type_entry.is_active)
+        self.assertEqual(fallback.subtype_entry.name, "Detección")
+        self.assertEqual(Model.objects.get(pk=custom.pk).type_entry_id, custom_type.pk)
 
 
 @tag("migration_executor")

@@ -2,7 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, timedelta
 from threading import Barrier
 from unittest import skipUnless
-from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
+from uuid import UUID, uuid4
 
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, connection, connections, transaction
@@ -16,15 +16,18 @@ from apps.catalogs.models import CatalogEntry
 from apps.datasets.models import Dataset, DatasetVersion
 from apps.users.models import User
 
+from .catalog_defaults import ensure_model_catalog, model_subtype_id, model_type_id
 from .models import MODEL_STATUS_IDS, Model, ModelVersion, ModelVersionDatasetVersion
 
 CHECKSUM = "abcdef0123456789" * 4
-CLASSIFICATION_ID = uuid5(NAMESPACE_URL, "biogestor:model_type:classification")
+COMPUTATIONAL_ID = model_type_id("computational")
+STATISTICAL_ID = model_type_id("statistical")
+UNCLASSIFIED_ID = model_type_id("unclassified")
 PAYLOAD = {
     "slug": "aqua-voice",
     "name": "AquaVoice",
     "type": "classification",
-    "type_entry_id": CLASSIFICATION_ID,
+    "type_entry_id": COMPUTATIONAL_ID,
 }
 API_PAYLOAD = {
     "slug": "aqua-voice",
@@ -34,19 +37,7 @@ API_PAYLOAD = {
 
 
 def ensure_model_types():
-    for index, name in enumerate(
-        ("Classification", "Regression", "Detection", "Segmentation", "Tracking"),
-        start=1,
-    ):
-        code = name.lower()
-        CatalogEntry.objects.get_or_create(
-            id=uuid5(NAMESPACE_URL, f"biogestor:model_type:{code}"),
-            defaults={
-                "category": CatalogEntry.Category.MODEL_TYPE,
-                "name": name,
-                "sort_order": index * 10,
-            },
-        )
+    ensure_model_catalog(CatalogEntry.objects)
     for code, name in ModelVersion.Status.choices:
         CatalogEntry.objects.get_or_create(
             pk=MODEL_STATUS_IDS[code],
@@ -135,7 +126,7 @@ class ModelAPITests(APITestCase):
 
         for field, value in (
             ("status_id", str(inactive.pk)),
-            ("status_id", str(CLASSIFICATION_ID)),
+            ("status_id", str(COMPUTATIONAL_ID)),
             ("algorithm", " "),
         ):
             with self.subTest(field=field, value=value):
@@ -717,7 +708,6 @@ class ModelAPITests(APITestCase):
         self.assertEqual(self.collection, "/api/v1/models/")
         payload = {
             **API_PAYLOAD,
-            "category": "computational",
             "description": "Clasificador acústico",
             "owner_id": self.reader.pk,
         }
@@ -733,10 +723,12 @@ class ModelAPITests(APITestCase):
         self.assertEqual(model.description, payload["description"])
         self.assertEqual(
             set(body),
-            set(payload) | {"id", "type_id", "subtype_id", "created_at"},
+            set(payload)
+            | {"id", "type_id", "type_name", "subtype_id", "subtype_name", "created_at"},
         )
-        self.assertEqual(body["type_id"], str(CLASSIFICATION_ID))
-        self.assertIsNone(body["subtype_id"])
+        self.assertEqual(body["type_id"], str(UNCLASSIFIED_ID))
+        self.assertEqual(body["type_name"], "Sin tipo histórico")
+        self.assertEqual(body["subtype_name"], "Clasificación")
         self.assertEqual(
             {field: body[field] for field in payload},
             payload,
@@ -747,7 +739,7 @@ class ModelAPITests(APITestCase):
         self.assertEqual(detail.json(), body)
 
     def test_creates_with_new_catalog_contract_and_legacy_type(self):
-        detection_id = uuid5(NAMESPACE_URL, "biogestor:model_type:detection")
+        detection_id = STATISTICAL_ID
         subtype = CatalogEntry.objects.create(
             category=CatalogEntry.Category.MODEL_SUBTYPE,
             name="Object detection",
@@ -764,7 +756,7 @@ class ModelAPITests(APITestCase):
 
         self.assertEqual(response.status_code, 201, response.content.decode())
         model = Model.objects.get(pk=response.json()["id"])
-        self.assertEqual(model.type, "detection")
+        self.assertIsNone(model.type)
         self.assertEqual(model.type_entry_id, detection_id)
         self.assertEqual(model.subtype_entry_id, subtype.pk)
         self.assertEqual(response.json()["type_id"], str(detection_id))
@@ -780,8 +772,10 @@ class ModelAPITests(APITestCase):
             format="json",
         )
         self.assertEqual(legacy.status_code, 201, legacy.content.decode())
-        self.assertEqual(legacy.json()["type_id"], str(CLASSIFICATION_ID))
-        self.assertIsNone(legacy.json()["subtype_id"])
+        self.assertEqual(legacy.json()["type_id"], str(UNCLASSIFIED_ID))
+        self.assertEqual(
+            legacy.json()["subtype_id"], str(model_subtype_id(UNCLASSIFIED_ID, "classification"))
+        )
 
     def test_creates_and_edits_custom_catalog_type_with_subtype(self):
         custom_type = CatalogEntry.objects.create(
@@ -806,7 +800,6 @@ class ModelAPITests(APITestCase):
                 "name": "Modelo neural",
                 "type_id": str(custom_type.pk),
                 "subtype_id": str(custom_subtype.pk),
-                "category": "statistical",
             },
             format="json",
         )
@@ -816,7 +809,7 @@ class ModelAPITests(APITestCase):
         self.assertEqual(model.subtype_entry_id, custom_subtype.pk)
         self.assertIsNone(model.type)
         self.assertEqual(create.json()["type"], None)
-        self.assertEqual(create.json()["category"], "statistical")
+        self.assertNotIn("category", create.json())
 
         update = self.client.patch(
             self.detail_url(model.pk),
@@ -827,15 +820,15 @@ class ModelAPITests(APITestCase):
         model.refresh_from_db()
         self.assertEqual(model.type_entry_id, custom_type.pk)
         self.assertEqual(model.subtype_entry_id, custom_subtype.pk)
-        self.assertEqual(model.category, "statistical")
+        self.assertIsNone(model.category)
         self.assertEqual(update.json()["type"], None)
 
     def test_rejects_invalid_catalog_assignments_and_conflicts(self):
-        detection_id = uuid5(NAMESPACE_URL, "biogestor:model_type:detection")
+        detection_id = STATISTICAL_ID
         classification_subtype = CatalogEntry.objects.create(
             category=CatalogEntry.Category.MODEL_SUBTYPE,
             name="Classification subtype",
-            parent_id=CLASSIFICATION_ID,
+            parent_id=COMPUTATIONAL_ID,
         )
         dataset_type = CatalogEntry.objects.create(
             category=CatalogEntry.Category.DATASET_TYPE,
@@ -865,7 +858,7 @@ class ModelAPITests(APITestCase):
                     "slug": "conflict",
                     "name": "Conflict",
                     "type": "classification",
-                    "type_id": str(detection_id),
+                    "type_id": str(model_type_id("detection")),
                 },
             ),
         )
@@ -883,8 +876,8 @@ class ModelAPITests(APITestCase):
             category=CatalogEntry.Category.DATASET_TYPE,
             name="Dataset type",
         )
-        classification = CatalogEntry.objects.get(pk=CLASSIFICATION_ID)
-        detection_id = uuid5(NAMESPACE_URL, "biogestor:model_type:detection")
+        classification = CatalogEntry.objects.get(pk=COMPUTATIONAL_ID)
+        detection_id = STATISTICAL_ID
         wrong_subtype = CatalogEntry.objects.create(
             category=CatalogEntry.Category.MODEL_SUBTYPE,
             name="Classification subtype",
@@ -909,7 +902,7 @@ class ModelAPITests(APITestCase):
             )
 
     def test_patch_preserves_historical_inactive_assignments_and_clears_subtype(self):
-        classification = CatalogEntry.objects.get(pk=CLASSIFICATION_ID)
+        classification = CatalogEntry.objects.get(pk=COMPUTATIONAL_ID)
         classification.is_active = False
         classification.save(update_fields=["is_active"])
         subtype = CatalogEntry.objects.create(
@@ -933,7 +926,7 @@ class ModelAPITests(APITestCase):
 
         self.assertEqual(response.status_code, 200, response.content.decode())
         model.refresh_from_db()
-        self.assertEqual(model.type_entry_id, CLASSIFICATION_ID)
+        self.assertEqual(model.type_entry_id, COMPUTATIONAL_ID)
         self.assertEqual(model.subtype_entry_id, subtype.pk)
         self.assertEqual(model.description, "Actualizada")
 
@@ -947,11 +940,11 @@ class ModelAPITests(APITestCase):
         self.assertIsNone(model.subtype_entry_id)
 
     def test_changing_type_requires_compatible_subtype_or_null(self):
-        detection_id = uuid5(NAMESPACE_URL, "biogestor:model_type:detection")
+        detection_id = STATISTICAL_ID
         classification_subtype = CatalogEntry.objects.create(
             category=CatalogEntry.Category.MODEL_SUBTYPE,
             name="Classification subtype",
-            parent_id=CLASSIFICATION_ID,
+            parent_id=COMPUTATIONAL_ID,
         )
         model = Model.objects.create(**PAYLOAD, subtype_entry=classification_subtype)
 
@@ -965,7 +958,7 @@ class ModelAPITests(APITestCase):
         problem = response.json()
         self.assertIn("/subtype_id", {error["field"] for error in problem["errors"]})
         model.refresh_from_db()
-        self.assertEqual(model.type_entry_id, CLASSIFICATION_ID)
+        self.assertEqual(model.type_entry_id, COMPUTATIONAL_ID)
         self.assertEqual(model.subtype_entry_id, classification_subtype.pk)
 
     def test_switches_between_historical_and_custom_types(self):
@@ -997,7 +990,7 @@ class ModelAPITests(APITestCase):
         self.assertEqual(model.type, "detection")
         self.assertEqual(
             model.type_entry_id,
-            uuid5(NAMESPACE_URL, "biogestor:model_type:detection"),
+            UNCLASSIFIED_ID,
         )
         self.assertEqual(to_historical.json()["type"], "detection")
         self.assertEqual(model.category, "computational")
@@ -1031,7 +1024,7 @@ class ModelAPITests(APITestCase):
 
         self.assertEqual(response.status_code, 200, response.content.decode())
         self.assertEqual(response.json()["description"], "Original")
-        self.assertEqual(response.json()["category"], "computational")
+        self.assertNotIn("category", response.json())
         self.assertNotIn("owner_id", response.json())
         model.refresh_from_db()
         self.assertEqual(model.name, "AquaVoice revisado")
@@ -1052,8 +1045,10 @@ class ModelAPITests(APITestCase):
             response.json(),
             {
                 **replacement,
-                "type_id": str(uuid5(NAMESPACE_URL, "biogestor:model_type:detection")),
-                "subtype_id": None,
+                "type_id": str(COMPUTATIONAL_ID),
+                "type_name": "Computacional",
+                "subtype_id": str(model_subtype_id(COMPUTATIONAL_ID, "detection")),
+                "subtype_name": "Detección",
                 "id": str(model.pk),
                 "created_at": created_at.replace("+00:00", "Z"),
             },
@@ -1061,7 +1056,7 @@ class ModelAPITests(APITestCase):
         model.refresh_from_db()
         self.assertEqual(model.type, "detection")
         self.assertIsNone(model.owner_id)
-        self.assertIsNone(model.category)
+        self.assertEqual(model.category, "computational")
         self.assertIsNone(model.description)
 
     def test_rejects_incomplete_put_and_slug_changes(self):

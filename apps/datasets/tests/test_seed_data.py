@@ -44,7 +44,8 @@ class SeedDataTests(TestCase):
         model = apps.get_model("ml_models", "Model").objects.get(slug="aquavoice")
         self.assertEqual(model.type, "classification")
         self.assertEqual(model.type_entry.category, "model_type")
-        self.assertIsNone(model.subtype_entry)
+        self.assertEqual(model.type_entry.name, "Computacional")
+        self.assertEqual(model.subtype_entry.name, "Clasificación")
 
     def test_creates_datasets_with_historical_metadata(self):
         run_seed()
