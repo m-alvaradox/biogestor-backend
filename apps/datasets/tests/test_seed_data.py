@@ -25,6 +25,39 @@ class SeedDataTests(TestCase):
         self.assertEqual(User.objects.count(), len(USERS))
         self.assertEqual(Dataset.objects.count(), len(DATASETS))
 
+    def test_creates_datasets_with_historical_metadata(self):
+        run_seed()
+
+        dataset = Dataset.objects.get(s3_uri="s3://biogestor-seed/tilapia/audio/batch-001/")
+        self.assertEqual(
+            dataset.metadata,
+            {
+                "microphone": "Hidrófono genérico",
+                "sample_rate": 44100,
+                "species": "Tilapia (Oreochromis niloticus)",
+                "farm": "Camaronera Demo Norte",
+                "pool": "Piscina A-3",
+                "capture_date": "2024-10-12",
+                "license": "CC BY 4.0",
+            },
+        )
+
+    def test_second_run_preserves_custom_and_explicitly_empty_metadata(self):
+        run_seed()
+        custom = Dataset.objects.get(s3_uri="s3://biogestor-seed/tilapia/audio/batch-001/")
+        empty = Dataset.objects.get(s3_uri="s3://biogestor-seed/camaron/audio/batch-002/")
+        custom.metadata = {"custom": ["preservado", None, 3]}
+        custom.save(update_fields=["metadata"])
+        empty.metadata = {}
+        empty.save(update_fields=["metadata"])
+
+        run_seed()
+
+        custom.refresh_from_db()
+        empty.refresh_from_db()
+        self.assertEqual(custom.metadata, {"custom": ["preservado", None, 3]})
+        self.assertEqual(empty.metadata, {})
+
     def test_running_twice_does_not_duplicate(self):
         run_seed()
         run_seed()

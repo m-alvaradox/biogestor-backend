@@ -331,6 +331,42 @@ def seed_users():
     return created_count, len(USERS)
 
 
+def _available_key(metadata, key):
+    if key not in metadata:
+        return key
+
+    index = 2
+    candidate = f"{key}_{index}"
+    while candidate in metadata:
+        index += 1
+        candidate = f"{key}_{index}"
+    return candidate
+
+
+def historical_metadata(data):
+    type_metadata = data.get("type_metadata")
+    if isinstance(type_metadata, dict):
+        metadata = dict(type_metadata)
+    elif type_metadata is None:
+        metadata = {}
+    else:
+        metadata = {"type_metadata": type_metadata}
+
+    for field_name in ("species", "farm", "pool", "capture_date", "license"):
+        value = data.get(field_name)
+        if value is None:
+            continue
+        if field_name == "capture_date":
+            value = value.isoformat()
+
+        key = _available_key(metadata, field_name)
+        if key != field_name:
+            key = _available_key(metadata, f"legacy_{field_name}")
+        metadata[key] = value
+
+    return metadata
+
+
 def seed_datasets():
     created_count = 0
     for data in DATASETS:
@@ -338,7 +374,14 @@ def seed_datasets():
         s3_uri = data.pop("s3_uri")
         owner_email = data.pop("owner_email", None)
         data["owner"] = user(owner_email) if owner_email else None
-        _, created = Dataset.objects.update_or_create(s3_uri=s3_uri, defaults=data)
+        data["metadata"] = historical_metadata(data)
+        dataset, created = Dataset.objects.get_or_create(
+            s3_uri=s3_uri,
+            defaults=data,
+        )
+        if not created:
+            data.pop("metadata")
+            Dataset.objects.filter(pk=dataset.pk).update(**data)
         created_count += created
     return created_count, len(DATASETS)
 

@@ -4,6 +4,8 @@ from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 from django.test import TransactionTestCase
 
+from apps.datasets.serializers import DatasetUpdateSerializer
+
 
 class DatasetHistoricalMetadataMigrationTests(TransactionTestCase):
     migrate_from = ("datasets", "0003_datasetversion")
@@ -121,3 +123,77 @@ class DatasetHistoricalMetadataMigrationTests(TransactionTestCase):
         self.assertEqual(dataset.file_format, ".WAV")
         self.assertEqual(dataset.size_bytes, 4700000)
         self.assertEqual(dataset.file_count, 12)
+
+
+class DatasetMetadataRepairMigrationTests(TransactionTestCase):
+    migrate_from = ("datasets", "0005_migrate_dataset_historical_metadata")
+    migrate_to = ("datasets", "0006_repair_dataset_metadata_keys")
+
+    def setUp(self):
+        super().setUp()
+        executor = MigrationExecutor(connection)
+        executor.migrate([self.migrate_from])
+        old_apps = executor.loader.project_state([self.migrate_from]).apps
+        Dataset = old_apps.get_model("datasets", "Dataset")
+
+        Dataset.objects.create(
+            name="Metadatos inválidos",
+            type="audio",
+            metadata={
+                "": "raíz",
+                "metadata_key": "reservada",
+                "metadata_key_2": "también reservada",
+                "nested": {
+                    "   ": ["lista", {"": False, "valid": None}],
+                    "valid": {"count": 12, "enabled": True},
+                },
+                "items": [{"": 3.5}, {"  ": {"nullable": None}}],
+            },
+        )
+
+        executor = MigrationExecutor(connection)
+        executor.migrate([self.migrate_to])
+        self.apps = executor.loader.project_state([self.migrate_to]).apps
+
+    def tearDown(self):
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())
+        super().tearDown()
+
+    def test_repairs_invalid_keys_without_losing_values_or_types(self):
+        Dataset = self.apps.get_model("datasets", "Dataset")
+        dataset = Dataset.objects.get(name="Metadatos inválidos")
+
+        self.assertEqual(
+            dataset.metadata,
+            {
+                "metadata_key": "reservada",
+                "metadata_key_2": "también reservada",
+                "metadata_key_3": "raíz",
+                "nested": {
+                    "metadata_key": ["lista", {"metadata_key": False, "valid": None}],
+                    "valid": {"count": 12, "enabled": True},
+                },
+                "items": [
+                    {"metadata_key": 3.5},
+                    {"metadata_key": {"nullable": None}},
+                ],
+            },
+        )
+
+    def test_patch_name_after_repair_preserves_metadata(self):
+        Dataset = self.apps.get_model("datasets", "Dataset")
+        dataset = Dataset.objects.get(name="Metadatos inválidos")
+        expected_metadata = dataset.metadata
+
+        serializer = DatasetUpdateSerializer(
+            instance=Dataset.objects.get(pk=dataset.pk),
+            data={"name": "Metadatos reparados"},
+            partial=True,
+        )
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        serializer.save()
+
+        dataset.refresh_from_db()
+        self.assertEqual(dataset.name, "Metadatos reparados")
+        self.assertEqual(dataset.metadata, expected_metadata)
