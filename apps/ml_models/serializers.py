@@ -126,15 +126,12 @@ class ModelWriteSerializer(serializers.Serializer):
                 f"biogestor:model_type:{attrs['type']}",
             )
             if legacy_type_id != attrs["type_id"]:
-                raise serializers.ValidationError(
-                    {"type_id": ["No corresponde al type indicado."]}
-                )
+                raise serializers.ValidationError({"type_id": ["No corresponde al type indicado."]})
 
         if type_entry is not None:
             type_code = MODEL_TYPE_CODES.get(type_entry.pk)
-            if (
-                not type_entry.is_active
-                and (self.instance is None or self.instance.type_entry_id != type_entry.pk)
+            if not type_entry.is_active and (
+                self.instance is None or self.instance.type_entry_id != type_entry.pk
             ):
                 raise serializers.ValidationError(
                     {"type_id": ["El tipo seleccionado está inactivo."]}
@@ -143,9 +140,7 @@ class ModelWriteSerializer(serializers.Serializer):
             attrs["type"] = type_code
 
         if not type_was_provided and (self.instance is None or not self.partial):
-            raise serializers.ValidationError(
-                {"type_id": ["Indica type_id o type."]}
-            )
+            raise serializers.ValidationError({"type_id": ["Indica type_id o type."]})
 
         subtype_entry = None
         if subtype_was_provided and attrs["subtype_id"] is not None:
@@ -164,12 +159,8 @@ class ModelWriteSerializer(serializers.Serializer):
                 raise serializers.ValidationError(
                     {"subtype_id": ["El subtipo no pertenece al tipo seleccionado."]}
                 )
-            if (
-                not subtype_entry.is_active
-                and (
-                    self.instance is None
-                    or self.instance.subtype_entry_id != subtype_entry.pk
-                )
+            if not subtype_entry.is_active and (
+                self.instance is None or self.instance.subtype_entry_id != subtype_entry.pk
             ):
                 raise serializers.ValidationError(
                     {"subtype_id": ["El subtipo seleccionado está inactivo."]}

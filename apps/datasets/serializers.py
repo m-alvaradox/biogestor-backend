@@ -164,9 +164,7 @@ class DatasetUpdateSerializer(DatasetCreateSerializer):
             setattr(instance, attr, value)
 
         try:
-            instance.full_clean(
-                exclude={"storage_uri", "s3_uri"} if reference_unchanged else None
-            )
+            instance.full_clean(exclude={"storage_uri", "s3_uri"} if reference_unchanged else None)
         except DjangoValidationError as error:
             if hasattr(error, "message_dict"):
                 raise serializers.ValidationError(error.message_dict) from error

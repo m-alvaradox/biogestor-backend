@@ -91,8 +91,7 @@ class Model(models.Model):
                 condition=models.Q(name__regex=SHORT_TEXT_PATTERN), name="ml_model_name_format"
             ),
             models.CheckConstraint(
-                condition=models.Q(type__isnull=True)
-                | models.Q(type__in=ModelType.values),
+                condition=models.Q(type__isnull=True) | models.Q(type__in=ModelType.values),
                 name="ml_model_type_valid",
             ),
             models.CheckConstraint(

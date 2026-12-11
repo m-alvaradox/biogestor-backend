@@ -267,9 +267,7 @@ class ModelAPITests(APITestCase):
         base = {
             "artifact_uri": "https://huggingface.co/example/model",
             "checksum": CHECKSUM,
-            "dataset_usages": [
-                {"dataset_version_id": str(snapshot.pk), "usage_type": "training"}
-            ],
+            "dataset_usages": [{"dataset_version_id": str(snapshot.pk), "usage_type": "training"}],
         }
 
         first = self.client.post(
@@ -311,9 +309,7 @@ class ModelAPITests(APITestCase):
             "version_label": "revision-diciembre",
             "artifact_uri": "https://huggingface.co/example/model",
             "checksum": CHECKSUM,
-            "dataset_usages": [
-                {"dataset_version_id": str(snapshot.pk), "usage_type": "training"}
-            ],
+            "dataset_usages": [{"dataset_version_id": str(snapshot.pk), "usage_type": "training"}],
         }
 
         first = self.client.post(
@@ -353,9 +349,7 @@ class ModelAPITests(APITestCase):
         base = {
             "artifact_uri": "https://huggingface.co/example/model",
             "checksum": CHECKSUM,
-            "dataset_usages": [
-                {"dataset_version_id": str(snapshot.pk), "usage_type": "training"}
-            ],
+            "dataset_usages": [{"dataset_version_id": str(snapshot.pk), "usage_type": "training"}],
         }
 
         first = self.client.post(
@@ -395,9 +389,7 @@ class ModelAPITests(APITestCase):
         base = {
             "artifact_uri": "https://huggingface.co/example/model",
             "checksum": CHECKSUM,
-            "dataset_usages": [
-                {"dataset_version_id": str(snapshot.pk), "usage_type": "training"}
-            ],
+            "dataset_usages": [{"dataset_version_id": str(snapshot.pk), "usage_type": "training"}],
         }
 
         for overrides in ({"version_label": "   "}, {}):
@@ -435,11 +427,7 @@ class ModelAPITests(APITestCase):
 
         missing_checksum = self.client.post(
             url,
-            {
-                key: value
-                for key, value in payload.items()
-                if key != "checksum"
-            }
+            {key: value for key, value in payload.items() if key != "checksum"}
             | {"version_number": 2, "version_label": "missing-checksum"},
             format="json",
         )

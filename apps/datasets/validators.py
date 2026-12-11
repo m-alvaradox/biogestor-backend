@@ -60,8 +60,7 @@ def _validate_s3_uri(value):
         or not key
         or "//" in key
         or any(
-            segment in {".", ".."} or not _KEY_SEGMENT.fullmatch(segment)
-            for segment in segments
+            segment in {".", ".."} or not _KEY_SEGMENT.fullmatch(segment) for segment in segments
         )
     ):
         raise ValidationError("La clave S3 debe identificar un objeto de hasta 1024 caracteres.")
@@ -84,7 +83,8 @@ def _validate_https_uri(value):
         or not parsed.hostname
         or parsed.username is not None
         or parsed.password is not None
-        or port is not None and not 1 <= port <= 65535
+        or port is not None
+        and not 1 <= port <= 65535
         or "\\" in value
         or any(character.isspace() or ord(character) < 32 for character in value)
     ):

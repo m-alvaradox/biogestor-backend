@@ -471,9 +471,7 @@ class ModelVersionLabelMigrationTests(TransactionTestCase):
         DatasetVersion = old_apps.get_model("datasets", "DatasetVersion")
         Model = old_apps.get_model("ml_models", "Model")
         ModelVersion = old_apps.get_model("ml_models", "ModelVersion")
-        ModelVersionDatasetVersion = old_apps.get_model(
-            "ml_models", "ModelVersionDatasetVersion"
-        )
+        ModelVersionDatasetVersion = old_apps.get_model("ml_models", "ModelVersionDatasetVersion")
         User = old_apps.get_model("users", "User")
 
         author = User.objects.create(name="Autor", email="model-label-author@example.com")
@@ -547,9 +545,7 @@ class ModelVersionLabelMigrationTests(TransactionTestCase):
 
     def test_migrates_labels_and_preserves_links_and_data(self):
         ModelVersion = self.apps.get_model("ml_models", "ModelVersion")
-        ModelVersionDatasetVersion = self.apps.get_model(
-            "ml_models", "ModelVersionDatasetVersion"
-        )
+        ModelVersionDatasetVersion = self.apps.get_model("ml_models", "ModelVersionDatasetVersion")
         labels = dict(
             ModelVersion.objects.filter(model_id=self.model_id)
             .order_by("version_number")
@@ -658,9 +654,7 @@ class ModelVersionChecksumMigrationTests(TransactionTestCase):
         DatasetVersion = old_apps.get_model("datasets", "DatasetVersion")
         Model = old_apps.get_model("ml_models", "Model")
         ModelVersion = old_apps.get_model("ml_models", "ModelVersion")
-        ModelVersionDatasetVersion = old_apps.get_model(
-            "ml_models", "ModelVersionDatasetVersion"
-        )
+        ModelVersionDatasetVersion = old_apps.get_model("ml_models", "ModelVersionDatasetVersion")
         User = old_apps.get_model("users", "User")
 
         author = User.objects.create(name="Autor", email="model-checksum-author@example.com")
@@ -699,9 +693,7 @@ class ModelVersionChecksumMigrationTests(TransactionTestCase):
 
     def test_preserves_checksum_and_allows_null_but_rejects_invalid_value(self):
         ModelVersion = self.apps.get_model("ml_models", "ModelVersion")
-        ModelVersionDatasetVersion = self.apps.get_model(
-            "ml_models", "ModelVersionDatasetVersion"
-        )
+        ModelVersionDatasetVersion = self.apps.get_model("ml_models", "ModelVersionDatasetVersion")
         version = ModelVersion.objects.get(pk=self.version.pk)
 
         self.assertEqual(version.checksum, "b" * 64)
@@ -798,9 +790,7 @@ class ModelCatalogMigrationTests(TransactionTestCase):
     def test_migrates_types_and_preserves_historical_data(self):
         Model = self.apps.get_model("ml_models", "Model")
         ModelVersion = self.apps.get_model("ml_models", "ModelVersion")
-        ModelVersionDatasetVersion = self.apps.get_model(
-            "ml_models", "ModelVersionDatasetVersion"
-        )
+        ModelVersionDatasetVersion = self.apps.get_model("ml_models", "ModelVersionDatasetVersion")
 
         for code, model_id in self.model_ids.items():
             model = Model.objects.get(pk=model_id)
