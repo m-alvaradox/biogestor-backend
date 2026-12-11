@@ -1,13 +1,15 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, timedelta
+from threading import Barrier
 from unittest import skipUnless
 from uuid import UUID, uuid4
 
 from django.contrib.auth import get_user_model
-from django.db import IntegrityError, connection, transaction
+from django.db import IntegrityError, connection, connections, transaction
 from django.db.models import ProtectedError
 from django.test import TransactionTestCase, override_settings
 from django.urls import reverse
-from rest_framework.test import APITestCase
+from rest_framework.test import APIClient, APITestCase
 from rest_framework_simplejwt.tokens import AccessToken
 
 from apps.datasets.models import Dataset, DatasetVersion
@@ -78,6 +80,7 @@ class ModelAPITests(APITestCase):
         snapshot = DatasetVersion.objects.create(
             dataset=dataset,
             version_number=1,
+            version_label="v1",
             storage_uri="s3://biogestor-seed/audio/v1/manifest.json",
             checksum=CHECKSUM,
             created_by=self.admin,
@@ -88,6 +91,7 @@ class ModelAPITests(APITestCase):
                 version = ModelVersion.objects.create(
                     model=parent,
                     version_number=1,
+                    version_label="v1",
                     artifact_uri=f"s3://biogestor-seed/models/{parent.slug}/v1/model.bin",
                     checksum=CHECKSUM,
                     created_by=self.admin,
@@ -115,6 +119,7 @@ class ModelAPITests(APITestCase):
         snapshot = DatasetVersion.objects.create(
             dataset=dataset,
             version_number=1,
+            version_label="v1",
             storage_uri="s3://biogestor-seed/audio/v1/manifest.json",
             checksum=CHECKSUM,
             created_by=self.admin,
@@ -153,12 +158,149 @@ class ModelAPITests(APITestCase):
         self.assertEqual(version.dataset_usages.count(), 1)
 
     @override_settings(DATASET_VERSION_ALLOWED_S3_BUCKETS={"biogestor-seed"})
+    def test_registers_free_text_label_without_number(self):
+        model = Model.objects.create(**PAYLOAD)
+        dataset = Dataset.objects.create(name="Entrenamiento", type=Dataset.DatasetType.AUDIO)
+        snapshot = DatasetVersion.objects.create(
+            dataset=dataset,
+            version_number=1,
+            version_label="dataset-v1",
+            storage_uri="s3://biogestor-seed/audio/v1/manifest.json",
+            checksum=CHECKSUM,
+            created_by=self.admin,
+        )
+        url = reverse("model-version-list", args=[model.pk])
+
+        response = self.client.post(
+            url,
+            {
+                "version_label": "  revision-diciembre  ",
+                "artifact_uri": "https://huggingface.co/example/model",
+                "checksum": CHECKSUM,
+                "dataset_usages": [
+                    {"dataset_version_id": str(snapshot.pk), "usage_type": "training"}
+                ],
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        version = model.versions.get()
+        self.assertEqual(version.version_number, 1)
+        self.assertEqual(version.version_label, "revision-diciembre")
+        self.assertEqual(response.json()["version_number"], 1)
+        self.assertEqual(response.json()["version_label"], "revision-diciembre")
+
+    @override_settings(DATASET_VERSION_ALLOWED_S3_BUCKETS={"biogestor-seed"})
+    def test_accepts_explicit_number_and_label(self):
+        model = Model.objects.create(**PAYLOAD)
+        dataset = Dataset.objects.create(name="Entrenamiento", type=Dataset.DatasetType.AUDIO)
+        snapshot = DatasetVersion.objects.create(
+            dataset=dataset,
+            version_number=1,
+            version_label="dataset-v1",
+            storage_uri="s3://biogestor-seed/audio/v1/manifest.json",
+            checksum=CHECKSUM,
+            created_by=self.admin,
+        )
+        response = self.client.post(
+            reverse("model-version-list", args=[model.pk]),
+            {
+                "version_number": 7,
+                "version_label": "revision-7",
+                "artifact_uri": "https://huggingface.co/example/model",
+                "checksum": CHECKSUM,
+                "dataset_usages": [
+                    {"dataset_version_id": str(snapshot.pk), "usage_type": "training"}
+                ],
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        version = model.versions.get()
+        self.assertEqual(version.version_number, 7)
+        self.assertEqual(version.version_label, "revision-7")
+
+    @override_settings(DATASET_VERSION_ALLOWED_S3_BUCKETS={"biogestor-seed"})
+    def test_rejects_duplicate_label_and_accepts_it_for_another_model(self):
+        model = Model.objects.create(**PAYLOAD)
+        other = Model.objects.create(**{**PAYLOAD, "slug": "otro-modelo"})
+        dataset = Dataset.objects.create(name="Entrenamiento", type=Dataset.DatasetType.AUDIO)
+        snapshot = DatasetVersion.objects.create(
+            dataset=dataset,
+            version_number=1,
+            version_label="dataset-v1",
+            storage_uri="s3://biogestor-seed/audio/v1/manifest.json",
+            checksum=CHECKSUM,
+            created_by=self.admin,
+        )
+        payload = {
+            "version_label": "revision-diciembre",
+            "artifact_uri": "https://huggingface.co/example/model",
+            "checksum": CHECKSUM,
+            "dataset_usages": [
+                {"dataset_version_id": str(snapshot.pk), "usage_type": "training"}
+            ],
+        }
+
+        first = self.client.post(
+            reverse("model-version-list", args=[model.pk]),
+            payload,
+            format="json",
+        )
+        duplicate = self.client.post(
+            reverse("model-version-list", args=[model.pk]),
+            payload,
+            format="json",
+        )
+        other_response = self.client.post(
+            reverse("model-version-list", args=[other.pk]),
+            payload,
+            format="json",
+        )
+
+        self.assertEqual(first.status_code, 201, first.content.decode())
+        self.assert_problem(duplicate, 409)
+        self.assertEqual(other_response.status_code, 201, other_response.content.decode())
+        self.assertEqual(ModelVersion.objects.count(), 2)
+
+    @override_settings(DATASET_VERSION_ALLOWED_S3_BUCKETS={"biogestor-seed"})
+    def test_rejects_empty_label_and_missing_identifier(self):
+        model = Model.objects.create(**PAYLOAD)
+        dataset = Dataset.objects.create(name="Entrenamiento", type=Dataset.DatasetType.AUDIO)
+        snapshot = DatasetVersion.objects.create(
+            dataset=dataset,
+            version_number=1,
+            version_label="dataset-v1",
+            storage_uri="s3://biogestor-seed/audio/v1/manifest.json",
+            checksum=CHECKSUM,
+            created_by=self.admin,
+        )
+        url = reverse("model-version-list", args=[model.pk])
+        base = {
+            "artifact_uri": "https://huggingface.co/example/model",
+            "checksum": CHECKSUM,
+            "dataset_usages": [
+                {"dataset_version_id": str(snapshot.pk), "usage_type": "training"}
+            ],
+        }
+
+        for overrides in ({"version_label": "   "}, {}):
+            with self.subTest(overrides=overrides):
+                response = self.client.post(url, {**base, **overrides}, format="json")
+                self.assert_problem(response, 422)
+
+        self.assertFalse(ModelVersion.objects.exists())
+
+    @override_settings(DATASET_VERSION_ALLOWED_S3_BUCKETS={"biogestor-seed"})
     def test_registers_https_artifact_and_requires_checksum(self):
         model = Model.objects.create(**PAYLOAD)
         dataset = Dataset.objects.create(name="Entrenamiento", type=Dataset.DatasetType.AUDIO)
         snapshot = DatasetVersion.objects.create(
             dataset=dataset,
             version_number=1,
+            version_label="v1",
             storage_uri="s3://biogestor-seed/audio/v1/manifest.json",
             checksum=CHECKSUM,
             created_by=self.admin,
@@ -192,6 +334,7 @@ class ModelAPITests(APITestCase):
         snapshot = DatasetVersion.objects.create(
             dataset=dataset,
             version_number=1,
+            version_label="v1",
             storage_uri="s3://biogestor-seed/audio/v1/manifest.json",
             checksum=CHECKSUM,
             created_by=self.admin,
@@ -245,6 +388,7 @@ class ModelAPITests(APITestCase):
         snapshot = DatasetVersion.objects.create(
             dataset=dataset,
             version_number=1,
+            version_label="v1",
             storage_uri="s3://biogestor-seed/audio/v1/manifest.json",
             checksum=CHECKSUM,
             created_by=self.admin,
@@ -398,6 +542,7 @@ class ModelAPITests(APITestCase):
         snapshot = DatasetVersion.objects.create(
             dataset=dataset,
             version_number=1,
+            version_label="v1",
             storage_uri="s3://biogestor-data/tilapia/v1/manifest.json",
             checksum=CHECKSUM,
             created_by=self.admin,
@@ -406,6 +551,7 @@ class ModelAPITests(APITestCase):
             version = ModelVersion.objects.create(
                 model=model,
                 version_number=1,
+                version_label="v1",
                 artifact_uri="s3://biogestor-data/models/aqua-voice/v1/model.bin",
                 checksum=CHECKSUM,
                 created_by=self.admin,
@@ -509,12 +655,14 @@ class ModelAPITests(APITestCase):
         return DatasetVersion.objects.create(
             dataset=dataset,
             version_number=number,
+            version_label=f"v{number}",
             storage_uri=f"s3://biogestor-seed/datasets/{dataset.pk}/v{number}/manifest.json",
             checksum=CHECKSUM,
             created_by=self.admin,
         )
 
     def create_linked_version(self, model, number, usages, **fields):
+        fields.setdefault("version_label", f"v{number}")
         with transaction.atomic():
             version = ModelVersion.objects.create(
                 model=model,
@@ -567,11 +715,13 @@ class ModelAPITests(APITestCase):
                 {
                     "dataset_version_id": str(first.pk),
                     "dataset_version_number": 1,
+                    "dataset_version_label": "v1",
                     "usage_type": "training",
                 },
                 {
                     "dataset_version_id": str(second.pk),
                     "dataset_version_number": 2,
+                    "dataset_version_label": "v2",
                     "usage_type": "test",
                 },
             ],
@@ -642,6 +792,7 @@ class ModelVersionTrainingTests(TransactionTestCase):
         snapshot = DatasetVersion.objects.create(
             dataset=dataset,
             version_number=1,
+            version_label="v1",
             storage_uri="s3://biogestor-data/tilapia/v1/manifest.json",
             checksum=CHECKSUM,
             created_by=author,
@@ -649,6 +800,7 @@ class ModelVersionTrainingTests(TransactionTestCase):
         version = ModelVersion(
             model=model,
             version_number=1,
+            version_label="v1",
             artifact_uri="s3://biogestor-data/models/aqua-voice/v1/model.bin",
             checksum=CHECKSUM,
             created_by=author,
@@ -667,3 +819,64 @@ class ModelVersionTrainingTests(TransactionTestCase):
         self.assertIsNotNone(usage.pk, "The validation link must insert before commit is rejected.")
         self.assertFalse(ModelVersion.objects.filter(pk=version.pk).exists())
         self.assertFalse(ModelVersionDatasetVersion.objects.filter(pk=usage.pk).exists())
+
+
+@skipUnless(connection.vendor == "postgresql", "Requires PostgreSQL row locking.")
+@override_settings(DEBUG=False, DATASET_VERSION_ALLOWED_S3_BUCKETS={"biogestor-seed"})
+class ModelVersionConcurrentNumberTests(TransactionTestCase):
+    def setUp(self):
+        super().setUp()
+        account = get_user_model().objects.create_user(username="concurrent-model-version")
+        self.admin = User.objects.create(
+            name="Administrador concurrente",
+            email="concurrent-model-version@example.com",
+            account=account,
+        )
+        self.model = Model.objects.create(**PAYLOAD)
+        dataset = Dataset.objects.create(name="Entrenamiento", type=Dataset.DatasetType.AUDIO)
+        self.snapshot = DatasetVersion.objects.create(
+            dataset=dataset,
+            version_number=1,
+            version_label="dataset-v1",
+            storage_uri="s3://biogestor-seed/audio/v1/manifest.json",
+            checksum=CHECKSUM,
+            created_by=self.admin,
+        )
+        self.account = account
+
+    def post_version(self, barrier, label):
+        connections.close_all()
+        client = APIClient()
+        client.force_authenticate(user=self.account)
+        barrier.wait()
+        return client.post(
+            reverse("model-version-list", args=[self.model.pk]),
+            {
+                "version_label": label,
+                "artifact_uri": f"https://example.org/{label}",
+                "checksum": CHECKSUM,
+                "dataset_usages": [
+                    {
+                        "dataset_version_id": str(self.snapshot.pk),
+                        "usage_type": "training",
+                    }
+                ],
+            },
+            format="json",
+        )
+
+    def test_concurrent_label_only_posts_assign_distinct_numbers(self):
+        barrier = Barrier(2)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            responses = list(
+                executor.map(
+                    lambda label: self.post_version(barrier, label),
+                    ("revision-a", "revision-b"),
+                )
+            )
+
+        self.assertEqual([response.status_code for response in responses], [201, 201])
+        self.assertEqual(
+            set(self.model.versions.values_list("version_number", flat=True)),
+            {1, 2},
+        )

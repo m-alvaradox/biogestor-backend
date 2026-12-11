@@ -6,11 +6,15 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator, RegexValidator
 from django.db import models
 
-from apps.datasets.validators import validate_checksum, validate_storage_uri
+from apps.datasets.validators import (
+    VERSION_LABEL_PATTERN,
+    validate_checksum,
+    validate_storage_uri,
+    validate_version_label,
+)
 
 SLUG_PATTERN = r"\A[a-z0-9]+(-[a-z0-9]+)*\Z"
 SHORT_TEXT_PATTERN = r"(?s)\A\S(.*\S)?\Z"
-VERSION_LABEL_PATTERN = r"\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z"
 
 
 class ModelType(models.TextChoices):
@@ -98,7 +102,8 @@ class ModelVersion(models.Model):
     model = models.ForeignKey(Model, on_delete=models.PROTECT, related_name="versions")
     version_number = models.PositiveIntegerField(validators=[MinValueValidator(1)])
     version_label = models.CharField(
-        max_length=64, blank=True, null=True, validators=[RegexValidator(VERSION_LABEL_PATTERN)]
+        max_length=100,
+        validators=[validate_version_label],
     )
     algorithm = models.CharField(
         max_length=160, blank=True, null=True, validators=[RegexValidator(SHORT_TEXT_PATTERN)]
@@ -124,12 +129,14 @@ class ModelVersion(models.Model):
             models.UniqueConstraint(
                 fields=["model", "version_number"], name="ml_model_version_number_unique"
             ),
+            models.UniqueConstraint(
+                fields=["model", "version_label"], name="ml_model_version_label_unique"
+            ),
             models.CheckConstraint(
                 condition=models.Q(version_number__gte=1), name="ml_model_version_number_positive"
             ),
             models.CheckConstraint(
-                condition=models.Q(version_label__isnull=True)
-                | models.Q(version_label__regex=VERSION_LABEL_PATTERN),
+                condition=models.Q(version_label__regex=VERSION_LABEL_PATTERN),
                 name="ml_model_version_label_format",
             ),
             models.CheckConstraint(

@@ -4,7 +4,11 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import RegexValidator
 from rest_framework import serializers
 
-from apps.datasets.validators import validate_checksum, validate_storage_uri
+from apps.datasets.validators import (
+    validate_checksum,
+    validate_storage_uri,
+    validate_version_label,
+)
 from apps.users.models import User
 
 from .models import (
@@ -151,6 +155,9 @@ class LinkedDatasetUsageSerializer(serializers.Serializer):
     dataset_version_number = serializers.IntegerField(
         source="dataset_version.version_number", read_only=True
     )
+    dataset_version_label = serializers.CharField(
+        source="dataset_version.version_label", read_only=True
+    )
     usage_type = serializers.CharField(read_only=True)
 
 
@@ -178,7 +185,17 @@ class DatasetUsageWriteSerializer(serializers.Serializer):
 
 
 class ModelVersionWriteSerializer(serializers.Serializer):
-    version_number = serializers.IntegerField(min_value=1, max_value=2_147_483_647)
+    version_number = serializers.IntegerField(
+        required=False,
+        min_value=1,
+        max_value=2_147_483_647,
+    )
+    version_label = serializers.CharField(
+        required=False,
+        max_length=100,
+        trim_whitespace=True,
+        validators=[validate_version_label],
+    )
     artifact_uri = JsonTextField(max_length=2048, trim_whitespace=False)
     checksum = JsonTextField(max_length=64, trim_whitespace=False, validators=[validate_checksum])
     dataset_usages = DatasetUsageWriteSerializer(many=True, allow_empty=False)
@@ -209,8 +226,17 @@ class ModelVersionWriteSerializer(serializers.Serializer):
         return usages
 
     def validate(self, attrs):
+        if "version_number" not in attrs and "version_label" not in attrs:
+            raise serializers.ValidationError(
+                {"non_field_errors": ["Indica version_number o version_label."]}
+            )
+        if "version_number" in attrs and "version_label" not in attrs:
+            attrs["version_label"] = f"v{attrs['version_number']}"
         try:
-            validate_storage_uri(attrs["artifact_uri"], attrs["version_number"])
+            validate_storage_uri(
+                attrs["artifact_uri"],
+                attrs.get("version_number"),
+            )
         except DjangoValidationError as error:
             raise serializers.ValidationError({"artifact_uri": error.messages}) from error
         return attrs

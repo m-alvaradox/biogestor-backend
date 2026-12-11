@@ -13,6 +13,7 @@ from .validators import (
     validate_dataset_metadata,
     validate_metadata_object,
     validate_storage_uri,
+    validate_version_label,
 )
 
 
@@ -177,7 +178,17 @@ class DatasetUpdateSerializer(DatasetCreateSerializer):
 
 
 class DatasetVersionCreateSerializer(serializers.Serializer):
-    version_number = serializers.IntegerField(min_value=1, max_value=2_147_483_647)
+    version_number = serializers.IntegerField(
+        required=False,
+        min_value=1,
+        max_value=2_147_483_647,
+    )
+    version_label = serializers.CharField(
+        required=False,
+        max_length=100,
+        trim_whitespace=True,
+        validators=[validate_version_label],
+    )
     storage_uri = serializers.CharField(max_length=2048, trim_whitespace=False)
     checksum = serializers.CharField(trim_whitespace=False, validators=[validate_checksum])
     metadata = serializers.JSONField(default=dict, validators=[validate_metadata_object])
@@ -188,7 +199,7 @@ class DatasetVersionCreateSerializer(serializers.Serializer):
 
         unknown_fields = sorted(data.keys() - self.fields.keys())
         errors = {field: ["Campo no admitido."] for field in unknown_fields}
-        for field in ("storage_uri", "checksum"):
+        for field in ("storage_uri", "checksum", "version_label"):
             if field in data and not isinstance(data[field], str):
                 errors[field] = ["Se requiere una cadena de texto."]
         if "version_number" in data and type(data["version_number"]) not in (int, float):
@@ -198,8 +209,17 @@ class DatasetVersionCreateSerializer(serializers.Serializer):
         return super().to_internal_value(data)
 
     def validate(self, attrs):
+        if "version_number" not in attrs and "version_label" not in attrs:
+            raise serializers.ValidationError(
+                {"non_field_errors": ["Indica version_number o version_label."]}
+            )
+        if "version_number" in attrs and "version_label" not in attrs:
+            attrs["version_label"] = f"v{attrs['version_number']}"
         try:
-            validate_storage_uri(attrs["storage_uri"], attrs["version_number"])
+            validate_storage_uri(
+                attrs["storage_uri"],
+                attrs.get("version_number"),
+            )
         except DjangoValidationError as error:
             raise serializers.ValidationError({"storage_uri": error.messages}) from error
         return attrs
@@ -216,6 +236,7 @@ class DatasetVersionSerializer(serializers.ModelSerializer):
             "id",
             "dataset_id",
             "version_number",
+            "version_label",
             "storage_uri",
             "checksum",
             "metadata",

@@ -1,7 +1,7 @@
 from datetime import date
 
 from django.contrib.auth import get_user_model
-from django.db import connection
+from django.db import connection, transaction
 from django.db.migrations.executor import MigrationExecutor
 from django.test import TransactionTestCase, override_settings
 from rest_framework.test import APIClient
@@ -337,3 +337,225 @@ class DatasetS3UriLengthMigrationTests(TransactionTestCase):
         self.assertEqual(dataset.file_format, ".CSV")
         self.assertEqual(dataset.size_bytes, 1500)
         self.assertEqual(dataset.file_count, 8)
+
+
+class DatasetVersionLabelMigrationTests(TransactionTestCase):
+    migrate_from = ("datasets", "0011_datasetversion_version_label")
+    migrate_to = ("datasets", "0013_datasetversion_label_constraints")
+
+    def setUp(self):
+        super().setUp()
+        executor = MigrationExecutor(connection)
+        executor.migrate([self.migrate_from])
+        old_apps = executor.loader.project_state([self.migrate_from]).apps
+        Dataset = old_apps.get_model("datasets", "Dataset")
+        DatasetVersion = old_apps.get_model("datasets", "DatasetVersion")
+        User = old_apps.get_model("users", "User")
+
+        author = User.objects.create(name="Autor", email="label-author@example.com")
+        dataset = Dataset.objects.create(name="Versiones", type="audio")
+        other_dataset = Dataset.objects.create(name="Otras versiones", type="audio")
+        self.dataset_id = dataset.pk
+        self.other_dataset_id = other_dataset.pk
+        self.reference_ids = {}
+
+        for number, label in (
+            (1, "revision"),
+            (2, "v3"),
+            (3, None),
+            (4, "revision"),
+            (5, "revision"),
+        ):
+            version = DatasetVersion.objects.create(
+                dataset=dataset,
+                version_number=number,
+                version_label=label,
+                storage_uri=f"s3://biogestor-data/dataset/v{number}/manifest.json",
+                checksum=f"{number}" * 64,
+                metadata={"number": number},
+                created_by=author,
+            )
+            self.reference_ids[number] = version.pk
+
+        DatasetVersion.objects.create(
+            dataset=other_dataset,
+            version_number=1,
+            version_label="v1",
+            storage_uri="s3://biogestor-data/other/v1/manifest.json",
+            checksum="a" * 64,
+            created_by=author,
+        )
+
+        executor = MigrationExecutor(connection)
+        executor.migrate([self.migrate_to])
+        self.apps = executor.loader.project_state([self.migrate_to]).apps
+
+    def tearDown(self):
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())
+        super().tearDown()
+
+    def test_migrates_labels_and_preserves_version_data(self):
+        DatasetVersion = self.apps.get_model("datasets", "DatasetVersion")
+        labels = dict(
+            DatasetVersion.objects.filter(dataset_id=self.dataset_id)
+            .order_by("version_number")
+            .values_list("version_number", "version_label")
+        )
+
+        self.assertEqual(
+            labels,
+            {
+                1: "revision",
+                2: "v3",
+                3: "v3_2",
+                4: "revision_2",
+                5: "revision_3",
+            },
+        )
+        self.assertEqual(
+            DatasetVersion.objects.get(dataset_id=self.other_dataset_id).version_label,
+            "v1",
+        )
+
+        for number, version_id in self.reference_ids.items():
+            version = DatasetVersion.objects.get(pk=version_id)
+            self.assertEqual(version.version_number, number)
+            self.assertEqual(
+                version.storage_uri,
+                f"s3://biogestor-data/dataset/v{number}/manifest.json",
+            )
+            self.assertEqual(version.checksum, f"{number}" * 64)
+            self.assertEqual(version.metadata, {"number": number})
+
+
+class ModelVersionLabelMigrationTests(TransactionTestCase):
+    migrate_from = ("ml_models", "0003_modelversion_text_labels")
+    migrate_to = ("ml_models", "0005_modelversion_label_constraints")
+
+    def setUp(self):
+        super().setUp()
+        executor = MigrationExecutor(connection)
+        migrate_from = [("datasets", "0011_datasetversion_version_label"), self.migrate_from]
+        executor.migrate(migrate_from)
+        old_apps = executor.loader.project_state(migrate_from).apps
+        Dataset = old_apps.get_model("datasets", "Dataset")
+        DatasetVersion = old_apps.get_model("datasets", "DatasetVersion")
+        Model = old_apps.get_model("ml_models", "Model")
+        ModelVersion = old_apps.get_model("ml_models", "ModelVersion")
+        ModelVersionDatasetVersion = old_apps.get_model(
+            "ml_models", "ModelVersionDatasetVersion"
+        )
+        User = old_apps.get_model("users", "User")
+
+        author = User.objects.create(name="Autor", email="model-label-author@example.com")
+        dataset = Dataset.objects.create(name="Dataset", type="audio", metadata={})
+        snapshot = DatasetVersion.objects.create(
+            dataset=dataset,
+            version_number=1,
+            version_label="dataset-v1",
+            storage_uri="s3://biogestor-data/dataset/v1/manifest.json",
+            checksum="a" * 64,
+            created_by=author,
+        )
+        model = Model.objects.create(
+            slug="modelo",
+            name="Modelo",
+            type="classification",
+        )
+        other_model = Model.objects.create(
+            slug="otro-modelo",
+            name="Otro modelo",
+            type="classification",
+        )
+        self.model_id = model.pk
+        self.other_model_id = other_model.pk
+        self.reference_ids = {}
+
+        for number, label in (
+            (1, "1.0.0"),
+            (2, "1.0.0"),
+            (3, None),
+            (4, "v3"),
+        ):
+            with transaction.atomic():
+                version = ModelVersion.objects.create(
+                    model=model,
+                    version_number=number,
+                    version_label=label,
+                    artifact_uri=f"https://example.org/model/v{number}",
+                    checksum=f"{number}" * 64,
+                    created_by=author,
+                )
+                ModelVersionDatasetVersion.objects.create(
+                    model_version=version,
+                    dataset_version=snapshot,
+                    usage_type="training",
+                )
+            self.reference_ids[number] = version.pk
+
+        with transaction.atomic():
+            other_version = ModelVersion.objects.create(
+                model=other_model,
+                version_number=1,
+                version_label="1.0.0",
+                artifact_uri="https://example.org/other-model",
+                checksum="b" * 64,
+                created_by=author,
+            )
+            ModelVersionDatasetVersion.objects.create(
+                model_version=other_version,
+                dataset_version=snapshot,
+                usage_type="training",
+            )
+
+        executor = MigrationExecutor(connection)
+        executor.migrate([self.migrate_to])
+        self.apps = executor.loader.project_state([self.migrate_to]).apps
+
+    def tearDown(self):
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())
+        super().tearDown()
+
+    def test_migrates_labels_and_preserves_links_and_data(self):
+        ModelVersion = self.apps.get_model("ml_models", "ModelVersion")
+        ModelVersionDatasetVersion = self.apps.get_model(
+            "ml_models", "ModelVersionDatasetVersion"
+        )
+        labels = dict(
+            ModelVersion.objects.filter(model_id=self.model_id)
+            .order_by("version_number")
+            .values_list("version_number", "version_label")
+        )
+
+        self.assertEqual(
+            labels,
+            {
+                1: "1.0.0",
+                2: "1.0.0_2",
+                3: "v3_2",
+                4: "v3",
+            },
+        )
+        self.assertEqual(
+            ModelVersion.objects.get(model_id=self.other_model_id).version_label,
+            "1.0.0",
+        )
+
+        for number, version_id in self.reference_ids.items():
+            version = ModelVersion.objects.get(pk=version_id)
+            self.assertEqual(version.version_number, number)
+            self.assertEqual(
+                version.artifact_uri,
+                f"https://example.org/model/v{number}",
+            )
+            self.assertEqual(version.checksum, f"{number}" * 64)
+
+        self.assertEqual(
+            ModelVersionDatasetVersion.objects.filter(
+                model_version_id=self.reference_ids[1],
+                usage_type="training",
+            ).count(),
+            1,
+        )

@@ -25,6 +25,17 @@ class SeedDataTests(TestCase):
         self.assertEqual(User.objects.count(), len(USERS))
         self.assertEqual(Dataset.objects.count(), len(DATASETS))
 
+    def test_seeded_versions_have_labels(self):
+        run_seed()
+
+        for dataset in Dataset.objects.all():
+            for version in dataset.versions.all():
+                self.assertEqual(version.version_label, f"v{version.version_number}")
+
+        for model in apps.get_model("ml_models", "Model").objects.all():
+            for version in model.versions.all():
+                self.assertEqual(version.version_label, f"v{version.version_number}")
+
     def test_creates_datasets_with_historical_metadata(self):
         run_seed()
 

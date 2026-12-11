@@ -1,11 +1,14 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from threading import Barrier
+from unittest import skipUnless
 from uuid import UUID, uuid4
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, transaction
-from django.test import override_settings
-from rest_framework.test import APITestCase
+from django.db import IntegrityError, connection, connections, transaction
+from django.test import TransactionTestCase, override_settings
+from rest_framework.test import APIClient, APITestCase
 from rest_framework_simplejwt.tokens import AccessToken
 
 from apps.users.models import User
@@ -58,7 +61,12 @@ class DatasetVersionTests(APITestCase):
         }
 
     def register(self, dataset, number=3, **overrides):
-        payload = {**self.payload(dataset, number), **overrides}
+        payload = self.payload(dataset, number)
+        for field, value in overrides.items():
+            if value is None and field in payload:
+                payload.pop(field)
+            else:
+                payload[field] = value
         return self.client.post(self.versions_url(dataset.pk), payload, format="json")
 
     def assert_problem(self, response, expected_status, expected_code):
@@ -82,6 +90,7 @@ class DatasetVersionTests(APITestCase):
         self.assertEqual(version.dataset_id, self.dataset.pk)
         self.assertEqual(version.created_by_id, self.admin.pk)
         self.assertEqual(version.version_number, 3)
+        self.assertEqual(version.version_label, "v3")
         self.assertEqual(version.storage_uri, self.payload(self.dataset)["storage_uri"])
         self.assertEqual(version.checksum, CHECKSUM)
         self.assertEqual(version.metadata, {})
@@ -90,6 +99,7 @@ class DatasetVersionTests(APITestCase):
             body,
             {
                 **self.payload(self.dataset),
+                "version_label": "v3",
                 "id": str(version_id),
                 "dataset_id": self.dataset.pk,
                 "metadata": {},
@@ -141,20 +151,119 @@ class DatasetVersionTests(APITestCase):
             f"s3://{BUCKET}/datasets/{self.other_dataset.pk}/",
         )
 
+    def test_registers_free_text_label_without_number(self):
+        response = self.register(
+            self.dataset,
+            version_number=None,
+            version_label="  revision-diciembre  ",
+        )
+
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        version = DatasetVersion.objects.get(pk=response.json()["id"])
+        self.assertEqual(version.version_number, 1)
+        self.assertEqual(version.version_label, "revision-diciembre")
+        self.assertEqual(response.json()["version_number"], 1)
+        self.assertEqual(response.json()["version_label"], "revision-diciembre")
+
+    def test_legacy_number_payload_derives_label(self):
+        response = self.register(self.dataset, number=4)
+
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        version = DatasetVersion.objects.get(pk=response.json()["id"])
+        self.assertEqual(version.version_number, 4)
+        self.assertEqual(version.version_label, "v4")
+
+    def test_accepts_explicit_number_and_label(self):
+        response = self.register(
+            self.dataset,
+            number=7,
+            version_number=7,
+            version_label="revision-7",
+        )
+
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        version = DatasetVersion.objects.get(pk=response.json()["id"])
+        self.assertEqual(version.version_number, 7)
+        self.assertEqual(version.version_label, "revision-7")
+
+    def test_rejects_empty_label_and_missing_identifier(self):
+        cases = [
+            {"version_label": "   "},
+            {"version_number": None},
+        ]
+
+        for overrides in cases:
+            with self.subTest(overrides=overrides):
+                response = self.register(self.dataset, **overrides)
+                self.assert_problem(response, 422, "VALIDATION_ERROR")
+
+        self.assertFalse(DatasetVersion.objects.exists())
+
+    def test_rejects_duplicate_label_only_within_same_dataset(self):
+        first = self.register(
+            self.dataset,
+            version_number=None,
+            version_label="revision-diciembre",
+        )
+        duplicate = self.register(
+            self.dataset,
+            version_number=None,
+            version_label="revision-diciembre",
+        )
+        other = self.register(
+            self.other_dataset,
+            version_number=None,
+            version_label="revision-diciembre",
+        )
+
+        self.assertEqual(first.status_code, 201, first.content.decode())
+        self.assert_problem(duplicate, 409, "CONFLICT")
+        self.assertEqual(other.status_code, 201, other.content.decode())
+        self.assertEqual(DatasetVersion.objects.count(), 2)
+
+    def test_labels_are_case_sensitive_and_long_labels_are_rejected(self):
+        lower = self.register(
+            self.dataset,
+            version_number=None,
+            version_label="revision",
+        )
+        upper = self.register(
+            self.dataset,
+            version_number=None,
+            version_label="Revision",
+        )
+        too_long = self.register(
+            self.dataset,
+            version_number=None,
+            version_label="a" * 101,
+        )
+
+        self.assertEqual(lower.status_code, 201, lower.content.decode())
+        self.assertEqual(upper.status_code, 201, upper.content.decode())
+        self.assert_problem(too_long, 422, "VALIDATION_ERROR")
+        self.assertEqual(DatasetVersion.objects.count(), 2)
+
     def test_database_enforces_unique_and_positive_version_numbers(self):
         DatasetVersion.objects.create(
-            dataset=self.dataset, created_by=self.admin, **self.payload(self.dataset)
+            dataset=self.dataset,
+            created_by=self.admin,
+            version_label="v3",
+            **self.payload(self.dataset),
         )
         for payload in [self.payload(self.dataset), self.payload(self.dataset, number=0)]:
             with self.subTest(payload=payload):
                 with self.assertRaises(IntegrityError), transaction.atomic():
                     DatasetVersion.objects.create(
-                        dataset=self.dataset, created_by=self.admin, **payload
+                        dataset=self.dataset,
+                        created_by=self.admin,
+                        version_label=f"v{payload['version_number']}",
+                        **payload,
                     )
 
         DatasetVersion.objects.create(
             dataset=self.other_dataset,
             created_by=self.admin,
+            version_label="v3",
             **self.payload(self.other_dataset),
         )
         self.assertEqual(DatasetVersion.objects.count(), 2)
@@ -163,6 +272,7 @@ class DatasetVersionTests(APITestCase):
         version = DatasetVersion(
             dataset=self.dataset, created_by=self.admin, **self.payload(self.dataset)
         )
+        version.version_label = "v3"
         version.full_clean()
         version.storage_uri = "javascript:alert(1)"
         version.metadata = ["manifest"]
@@ -176,6 +286,7 @@ class DatasetVersionTests(APITestCase):
         uri = self.payload(self.dataset)["storage_uri"]
         cases = {
             "versión cero": {"version_number": 0},
+            "checksum ausente": {"checksum": None},
             "bucket fuera de la lista": {"storage_uri": uri.replace(BUCKET, "otro-bucket")},
             "bucket con puntos consecutivos": {"storage_uri": uri.replace(BUCKET, "bucket..x")},
             "segmento relativo": {"storage_uri": uri.replace("/v3/", "/v3/../")},
@@ -235,7 +346,10 @@ class DatasetVersionTests(APITestCase):
     def test_cursor_breaks_timestamp_ties_and_is_bound_to_the_parent(self):
         versions = [
             DatasetVersion.objects.create(
-                dataset=self.dataset, created_by=self.admin, **self.payload(self.dataset, number)
+                dataset=self.dataset,
+                created_by=self.admin,
+                version_label=f"v{number}",
+                **self.payload(self.dataset, number),
             )
             for number in (1, 2, 3)
         ]
@@ -304,4 +418,51 @@ class DatasetVersionTests(APITestCase):
         self.assertTrue(DatasetVersion.objects.filter(pk=created.json()["id"]).exists())
         self.assertEqual(
             self.client.delete(f"/api/v1/datasets/{self.other_dataset.pk}/").status_code, 204
+        )
+
+
+@skipUnless(connection.vendor == "postgresql", "Requires PostgreSQL row locking.")
+@override_settings(DEBUG=True, DATASET_VERSION_ALLOWED_S3_BUCKETS=(BUCKET,))
+class DatasetVersionConcurrentNumberTests(TransactionTestCase):
+    def setUp(self):
+        super().setUp()
+        account = get_user_model().objects.create_user(username="concurrent-dataset-version")
+        self.profile = User.objects.create(
+            name="Administrador concurrente",
+            email="concurrent-dataset-version@example.com",
+            role=User.UserRole.ADMINISTRATOR,
+            account=account,
+        )
+        self.dataset = Dataset.objects.create(name="Concurrente", type=Dataset.DatasetType.AUDIO)
+        self.account = account
+
+    def post_version(self, barrier, label):
+        connections.close_all()
+        client = APIClient()
+        client.force_authenticate(user=self.account)
+        barrier.wait()
+        return client.post(
+            f"/api/v1/datasets/{self.dataset.pk}/versions/",
+            {
+                "version_label": label,
+                "storage_uri": f"https://example.org/{label}",
+                "checksum": CHECKSUM,
+            },
+            format="json",
+        )
+
+    def test_concurrent_label_only_posts_assign_distinct_numbers(self):
+        barrier = Barrier(2)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            responses = list(
+                executor.map(
+                    lambda label: self.post_version(barrier, label),
+                    ("revision-a", "revision-b"),
+                )
+            )
+
+        self.assertEqual([response.status_code for response in responses], [201, 201])
+        self.assertEqual(
+            set(DatasetVersion.objects.values_list("version_number", flat=True)),
+            {1, 2},
         )

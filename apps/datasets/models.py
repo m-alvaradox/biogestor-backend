@@ -8,10 +8,12 @@ from django.db import models
 from django.db.models.functions import Now
 
 from .validators import (
+    VERSION_LABEL_PATTERN,
     validate_checksum,
     validate_dataset_metadata,
     validate_metadata_object,
     validate_storage_uri,
+    validate_version_label,
 )
 
 
@@ -103,6 +105,10 @@ class DatasetVersion(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     dataset = models.ForeignKey(Dataset, on_delete=models.PROTECT, related_name="versions")
     version_number = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    version_label = models.CharField(
+        max_length=100,
+        validators=[validate_version_label],
+    )
     storage_uri = models.CharField(max_length=2048)
     checksum = models.CharField(max_length=64, validators=[validate_checksum])
     metadata = models.JSONField(default=dict, blank=True)
@@ -118,6 +124,10 @@ class DatasetVersion(models.Model):
                 fields=["dataset", "version_number"],
                 name="dataset_version_number_unique",
             ),
+            models.UniqueConstraint(
+                fields=["dataset", "version_label"],
+                name="dataset_version_label_unique",
+            ),
             models.CheckConstraint(
                 condition=models.Q(version_number__gte=1),
                 name="dataset_version_number_positive",
@@ -125,6 +135,10 @@ class DatasetVersion(models.Model):
             models.CheckConstraint(
                 condition=models.Q(checksum__regex=r"\A[0-9a-f]{64}\Z"),
                 name="dataset_version_checksum_hex",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(version_label__regex=VERSION_LABEL_PATTERN),
+                name="dataset_version_label_format",
             ),
         ]
         indexes = [

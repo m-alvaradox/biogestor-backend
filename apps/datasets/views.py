@@ -2,8 +2,9 @@ import re
 from uuid import UUID
 
 from django.conf import settings
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, connection, transaction
-from django.db.models import ProtectedError
+from django.db.models import Max, ProtectedError
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
 from rest_framework import status
@@ -30,6 +31,7 @@ from .serializers import (
     DatasetVersionCreateSerializer,
     DatasetVersionSerializer,
 )
+from .validators import validate_storage_uri
 
 
 class DatasetViewMixin:
@@ -144,6 +146,15 @@ def _is_version_number_conflict(error):
     return getattr(diagnostics, "constraint_name", None) == "dataset_version_number_unique"
 
 
+def _is_version_label_conflict(error):
+    cause = error.__cause__
+    if connection.vendor == "sqlite":
+        table = DatasetVersion._meta.db_table
+        return str(cause) == f"UNIQUE constraint failed: {table}.dataset_id, {table}.version_label"
+    diagnostics = getattr(cause, "diag", None)
+    return getattr(diagnostics, "constraint_name", None) == "dataset_version_label_unique"
+
+
 class DatasetVersionAPIView(DatasetVersionProblemMixin, APIView):
     authentication_classes = [PlatformJWTAuthentication]
     permission_classes = [IsAuthenticated, HasRolePermission]
@@ -176,10 +187,35 @@ class DatasetVersionListView(DatasetVersionAPIView):
             with transaction.atomic():
                 dataset = get_object_or_404(Dataset.objects.select_for_update(), pk=parent_id)
                 serializer.is_valid(raise_exception=True)
+                values = dict(serializer.validated_data)
+                if "version_number" not in values:
+                    maximum = (
+                        DatasetVersion.objects.filter(dataset=dataset).aggregate(
+                            maximum=Max("version_number")
+                        )["maximum"]
+                        or 0
+                    )
+                    if maximum >= 2_147_483_647:
+                        raise ValidationError(
+                            {"version_number": ["No hay números de versión disponibles."]}
+                        )
+                    values["version_number"] = maximum + 1
+                if "version_label" not in values:
+                    values["version_label"] = f"v{values['version_number']}"
+                try:
+                    validate_storage_uri(values["storage_uri"], values["version_number"])
+                except DjangoValidationError as error:
+                    raise ValidationError({"storage_uri": error.messages}) from error
                 version = DatasetVersion.objects.create(
-                    dataset=dataset, created_by=profile, **serializer.validated_data
+                    dataset=dataset,
+                    created_by=profile,
+                    **values,
                 )
         except IntegrityError as error:
+            if _is_version_label_conflict(error):
+                raise DatasetVersionConflict(
+                    "La etiqueta de versión ya está registrada en este dataset."
+                ) from error
             if not _is_version_number_conflict(error):
                 raise
             raise DatasetVersionConflict() from error

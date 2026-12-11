@@ -1,8 +1,9 @@
 import logging
 from uuid import UUID
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, connection, transaction
-from django.db.models import Prefetch, ProtectedError
+from django.db.models import Max, Prefetch, ProtectedError
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.exceptions import APIException, NotAuthenticated, ParseError, ValidationError
@@ -15,6 +16,7 @@ from rest_framework.response import Response
 from apps.core.pagination import keyset_page
 from apps.core.problems import ProblemDetailsMixin
 from apps.datasets.models import Dataset, DatasetVersion
+from apps.datasets.validators import validate_storage_uri
 from apps.datasets.views import _parse_dataset_id
 from apps.users.authentication import get_profile
 from apps.users.models import User
@@ -49,6 +51,14 @@ def _is_slug_conflict(error):
         return str(cause) == f"UNIQUE constraint failed: {Model._meta.db_table}.slug"
     diagnostics = getattr(cause, "diag", None)
     return getattr(diagnostics, "constraint_name", None) == "ml_model_slug_unique"
+
+
+def _version_constraint_name(error):
+    cause = error.__cause__
+    if connection.vendor == "sqlite":
+        return str(cause)
+    diagnostics = getattr(cause, "diag", None)
+    return getattr(diagnostics, "constraint_name", None)
 
 
 class ModelAPIView(ProblemDetailsMixin, GenericAPIView):
@@ -168,6 +178,24 @@ class ModelVersionListView(ModelAPIView):
                 serializer.is_valid(raise_exception=True)
                 values = dict(serializer.validated_data)
                 usages = values.pop("dataset_usages")
+                if "version_number" not in values:
+                    maximum = (
+                        ModelVersion.objects.filter(model=model).aggregate(
+                            maximum=Max("version_number")
+                        )["maximum"]
+                        or 0
+                    )
+                    if maximum >= 2_147_483_647:
+                        raise ValidationError(
+                            {"version_number": ["No hay números de versión disponibles."]}
+                        )
+                    values["version_number"] = maximum + 1
+                if "version_label" not in values:
+                    values["version_label"] = f"v{values['version_number']}"
+                try:
+                    validate_storage_uri(values["artifact_uri"], values["version_number"])
+                except DjangoValidationError as error:
+                    raise ValidationError({"artifact_uri": error.messages}) from error
                 snapshot_ids = {usage["dataset_version_id"] for usage in usages}
                 existing_ids = set(
                     DatasetVersion.objects.filter(pk__in=snapshot_ids)
@@ -184,8 +212,19 @@ class ModelVersionListView(ModelAPIView):
                     [ModelVersionDatasetVersion(model_version=version, **usage) for usage in usages]
                 )
         except IntegrityError as error:
-            diagnostics = getattr(error.__cause__, "diag", None)
-            if getattr(diagnostics, "constraint_name", None) != "ml_model_version_number_unique":
+            constraint_name = _version_constraint_name(error)
+            if constraint_name == "ml_model_version_label_unique":
+                raise ModelConflict(
+                    "La etiqueta de versión ya está registrada en este modelo."
+                ) from error
+            if connection.vendor == "sqlite" and constraint_name == (
+                f"UNIQUE constraint failed: {ModelVersion._meta.db_table}.model_id, "
+                f"{ModelVersion._meta.db_table}.version_label"
+            ):
+                raise ModelConflict(
+                    "La etiqueta de versión ya está registrada en este modelo."
+                ) from error
+            if constraint_name != "ml_model_version_number_unique":
                 raise
             raise ModelConflict("El número de versión ya existe para este modelo.") from error
 

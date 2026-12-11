@@ -401,6 +401,7 @@ def seed_dataset_versions():
             version_number=number,
             defaults={
                 "storage_uri": storage_uri,
+                "version_label": f"v{number}",
                 "metadata": dataset.type_metadata or {},
                 "checksum": fake_checksum(storage_uri),
                 "created_by": user(creator),
@@ -440,6 +441,7 @@ def seed_model_versions():
                 "metrics": metrics,
                 "parameters": parameters,
                 "artifact_uri": artifact_uri,
+                "version_label": f"v{number}",
                 "checksum": fake_checksum(artifact_uri),
                 "created_by": user(creator),
             },

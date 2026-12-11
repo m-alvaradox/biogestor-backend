@@ -14,6 +14,12 @@ _RESERVED_PREFIXES = ("xn--", "sthree-", "amzn-s3-demo-")
 _RESERVED_SUFFIXES = ("-s3alias", "--ol-s3", ".mrap", "--x-s3", "--table-s3")
 _KEY_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+VERSION_LABEL_PATTERN = r"(?s)\A\S(?:.*\S)?\Z"
+
+
+def validate_version_label(value):
+    if not isinstance(value, str) or not re.fullmatch(VERSION_LABEL_PATTERN, value):
+        raise ValidationError("La etiqueta de versión no puede estar vacía.")
 
 
 def _validate_s3_uri(value):
