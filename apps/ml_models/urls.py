@@ -15,4 +15,9 @@ urlpatterns = [
         views.ModelVersionDetailView.as_view(),
         name="model-version-detail",
     ),
+    path(
+        "datasets/<str:dataset_id>/models/",
+        views.DatasetLinkedModelListView.as_view(),
+        name="dataset-linked-model-list",
+    ),
 ]
