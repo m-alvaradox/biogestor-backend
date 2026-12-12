@@ -30,7 +30,7 @@ Django 5.2 es una versión LTS. Las versiones de dependencias están fijadas en 
 │   ├── storage/        # Referencias y acceso a archivos
 │   └── users/          # Usuarios según el diagrama de clases (modelo User)
 ├── config/             # Configuración Django, URLs, ASGI y WSGI
-├── docs/               # Guías del equipo (datos semilla)
+├── docs/               # Guías del equipo (datos semilla, permisos por rol)
 ├── .dockerignore       # Archivos excluidos de la imagen de Docker
 ├── .env.example        # Variables de ejemplo; no contiene secretos reales
 ├── Dockerfile          # Imagen del backend para desarrollo local
@@ -117,7 +117,7 @@ No uses `docker compose down -v` como solución general: elimina el volumen de P
 
 ## Datos semilla para desarrollo
 
-El comando `seed_data` puebla la base local con datos ficticios para que Frontend y Backend prueben contra la misma información. Siembra usuarios y datasets; las versiones, los modelos de ML, los experimentos y las observaciones se siembran cuando existan sus modelos (mientras tanto se omiten con una advertencia).
+El comando `seed_data` puebla la base local con usuarios, datasets, modelos de ML, sus versiones y los vínculos entre ellas. Los experimentos y las observaciones se siembran cuando existan sus modelos.
 
 ```bash
 docker compose exec backend python manage.py migrate
@@ -129,6 +129,21 @@ docker compose exec backend python manage.py seed_data
 - No incluye credenciales ni datos reales: los correos son `@example.com` y las referencias S3 apuntan a `s3://biogestor-seed/`.
 
 Detalle de los datos incluidos, verificación y cómo agregar entidades: [docs/SEED_DATA.md](docs/seed_data.md).
+
+## Swagger UI y OpenAPI
+
+- Swagger UI está en `/api/v1/docs/`.
+- El esquema OpenAPI está en `/api/v1/schema/`. Usa `?format=json` para descargarlo en JSON.
+
+Para probar una operación protegida desde Swagger UI, ejecuta primero `GET /api/v1/auth/csrf/`.
+Luego ejecuta `POST /api/v1/auth/login/` con tus credenciales y el valor de `csrf_token` en la
+cabecera `X-XSRF-TOKEN`. Pulsa **Authorize** y pega el campo `access`. El navegador administra
+la cookie HttpOnly de renovación. Si el token CSRF cambia tras iniciar sesión, vuelve a solicitarlo
+antes de renovar o cerrar sesión.
+
+Swagger UI usa archivos estáticos locales. Con `DEBUG=False`, ejecuta
+`python manage.py collectstatic --noinput` y sirve `STATIC_ROOT` mediante el servidor de archivos
+estáticos del despliegue. Las operaciones de la API aplican los permisos de cada perfil.
 
 ## Endpoints de estado
 
@@ -194,7 +209,7 @@ Authorization: Bearer <access_token>
 
 ```
 
-El método GET lista los datasets registrados en PostgreSQL, paginados y ordenados del más reciente al más antiguo. Requiere un access token JWT válido enviado mediante `Authorization: Bearer <access_token>`.
+El método GET lista los datasets registrados en PostgreSQL, paginados y ordenados del más reciente al más antiguo. Requiere un access token JWT válido enviado mediante `Authorization: Bearer <access_token>` y un rol con permiso para la operación (ver [Permisos por rol](#permisos-por-rol)).
 
 | Parámetro    | Descripción                                                                                                          |
 | ------------- | --------------------------------------------------------------------------------------------------------------------- |
@@ -251,24 +266,17 @@ Registra un nuevo dataset en PostgreSQL mediante sus metadatos y la referencia a
 | Campo             | Obligatorio | Descripción                                                                   |
 | ----------------- | ----------- | ------------------------------------------------------------------------------ |
 | `name`          | Sí         | Nombre del dataset. Máximo 150 caracteres.                                    |
-| `type`          | Sí         | `audio`, `image`, `video`, `csv`, `text` u `other`.                |
-| `status`        | No          | `active`, `processing`, `archived` o `error`. Por defecto: `active`. |
+| `type_id`       | Sí, salvo si se envía `type` | UUID del catálogo `dataset_type`. |
+| `status_id`     | No | UUID del catálogo `dataset_status`. |
 | `owner`         | No          | ID de un usuario existente.                                                    |
 | `description`   | No          | Descripción del dataset.                                                      |
-| `species`       | No          | Especie asociada.                                                              |
-| `farm`          | No          | Granja o camaronera.                                                           |
-| `pool`          | No          | Piscina o estanque.                                                            |
-| `capture_date`  | No          | Fecha de captura. No puede ser futura.                                         |
-| `license`       | No          | Licencia del dataset.                                                          |
-| `type_metadata` | No          | JSON con información específica del tipo.                                    |
-| `storage`       | No          | Objeto con los datos de almacenamiento.                                        |
+| `metadata`      | No | Objeto JSON con pares nombre/valor. |
+| `metadata_types` | No | Mapa opcional de claves de `metadata` a `date` o `datetime`. |
+| `storage_uri`   | No | Referencia HTTPS o S3. |
 
-El objeto `storage` admite los siguientes campos:
+Se conservan los códigos históricos `type` y `status` como entradas alternativas y los campos históricos del objeto `storage` por compatibilidad.
 
-- `s3_uri`: referencia al objeto o carpeta existente en S3. No puede duplicarse.
-- `file_format`: formato del archivo.
-- `size_bytes`: tamaño total en bytes.
-- `file_count`: cantidad de archivos.
+Para `date` usa `AAAA-MM-DD`. Para `datetime` usa ISO 8601 con `Z` o un desfase explícito. Solo se tipan las claves declaradas en `metadata_types`. Las cadenas históricas conservan su valor. En PATCH puedes enviar únicamente `metadata_types` para tipar valores existentes. Envía `{}` en ese campo para retirar todas las declaraciones de tipo.
 
 **Ejemplo de solicitud (JSON):**
 
@@ -279,19 +287,15 @@ El objeto `storage` admite los siguientes campos:
   "status": "active",
   "owner": 3,
   "description": "Grabaciones acústicas de camarón",
-  "species": "Penaeus vannamei",
-  "farm": "Camaronera Norte",
-  "pool": "Piscina A-3",
-  "capture_date": "2026-10-15",
-  "type_metadata": {
-    "sample_rate": 44100,
-    "microphone": "Hidrofono"
+  "storage_uri": "s3://biogestor-data/audio/batch-001/",
+  "metadata": {
+    "capture_date": "2026-10-15",
+    "captured_at": "2026-10-15T14:30:00-05:00",
+    "sample_rate": 44100
   },
-  "storage": {
-    "s3_uri": "s3://biogestor-data/audio/batch-001/",
-    "file_format": ".WAV",
-    "size_bytes": 4700000,
-    "file_count": 25
+  "metadata_types": {
+    "capture_date": "date",
+    "captured_at": "datetime"
   }
 }
 ```
@@ -305,6 +309,8 @@ Devuelve el dataset registrado, incluyendo su identificador, fecha de creación,
 | Código HTTP        | Descripción                                                                                                 |
 | ------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `400 Bad Request` | Datos inválidos, campos obligatorios ausentes, fecha futura, usuario inexistente o referencia S3 duplicada. |
+| `401 Unauthorized` | Sin token, token inválido o vencido, o usuario inactivo.                                                  |
+| `403 Forbidden`   | El rol del usuario no tiene permiso para crear datasets.                                                  |
 | `404 Not Found`   | El registro está deshabilitado cuando `DEBUG=False`.                                                      |
 
 **Restricción de seguridad:** el endpoint de escritura solo está habilitado en el entorno de desarrollo (`DEBUG=True`) y requiere autenticación JWT.
@@ -340,8 +346,8 @@ Authorization: Bearer <access_token>
 
 Permite consultar, actualizar y eliminar un dataset existente. Todos los métodos requieren un access token JWT válido.
 
-- **GET:** devuelve los campos del catálogo, metadata y almacenamiento.
-- **PUT:** reemplaza los datos editables del dataset. Requiere los campos obligatorios `name` y `type`.
+- **GET:** devuelve los campos del catálogo, `metadata`, `metadata_types`, `storage_uri` y los datos históricos.
+- **PUT:** reemplaza los datos editables del dataset. Requiere `name` y uno entre `type_id` y `type`.
 - **PATCH:** permite actualizar parcialmente un dataset, modificando únicamente los campos enviados.
 - **DELETE:** elimina el registro del dataset en PostgreSQL y responde HTTP 204 sin contenido.
 
@@ -364,6 +370,13 @@ Las operaciones PUT, PATCH y DELETE solamente están habilitadas cuando `DEBUG=T
     "name": "Dra. Ana Lima"
   },
   "created_at": "2026-10-28T22:51:18.551016-05:00",
+  "storage_uri": "s3://biogestor-data/tilapia/audio/batch-001/",
+  "metadata": {
+    "capture_date": "2024-10-12"
+  },
+  "metadata_types": {
+    "capture_date": "date"
+  },
   "species": "Tilapia (Oreochromis niloticus)",
   "farm": "Aquamar Norte",
   "pool": "Piscina A-3",
@@ -452,14 +465,148 @@ La eliminación afecta únicamente al registro de PostgreSQL. No elimina los arc
 | `200 OK`                 | Consulta o actualización exitosa.                                                                        |
 | `204 No Content`         | Eliminación exitosa, sin contenido en la respuesta.                                                      |
 | `400 Bad Request`        | Datos inválidos, campos obligatorios ausentes en PUT, fecha de captura futura o referencia S3 duplicada. |
+| `401 Unauthorized`       | Sin token, token inválido o vencido, o usuario inactivo.                                                 |
+| `403 Forbidden`          | El rol del usuario no tiene permiso para esa operación.                                                  |
 | `404 Not Found`          | Dataset inexistente o modificación/eliminación deshabilitada cuando `DEBUG=False`.                    |
 | `405 Method Not Allowed` | Método HTTP no permitido para el endpoint.                                                               |
+| `409 Conflict`           | El dataset tiene versiones que lo referencian y no puede eliminarse.                                  |
 
 ### Consideraciones de seguridad
 
 Las operaciones PUT, PATCH y DELETE están habilitadas exclusivamente en el entorno de desarrollo (`DEBUG=True`) y requieren autenticación JWT.
 
-La autorización por permisos o roles específicos aún se debe implementar antes de exponer las operaciones de modificación a distintos perfiles de usuario.
+Además, cada operación se autoriza según el rol del usuario (ver [Permisos por rol](#permisos-por-rol)). Un usuario autenticado cuyo rol no tiene permiso recibe HTTP 403.
+
+## Versiones de datasets
+
+`DatasetVersion` registra una instantánea de un dataset existente. Tiene un UUID propio, una etiqueta textual y un número interno positivo, únicos dentro del dataset. Se puede consultar o eliminar una versión sin vínculos.
+
+En `.env`, configura `BIOGESTOR_DATASET_VERSION_S3_BUCKETS` con los buckets autorizados, separados por comas. Después aplica la migración y ejecuta las pruebas en una base PostgreSQL de desarrollo.
+
+```bash
+docker compose exec backend python manage.py migrate
+docker compose exec backend python manage.py test apps.datasets.tests.test_versions
+```
+
+| Método | Ruta | Respuesta |
+| --- | --- | --- |
+| `POST` | `/api/v1/datasets/{dataset_id}/versions/` | `201` con la versión creada y `Location` con su ruta. |
+| `GET` | `/api/v1/datasets/{dataset_id}/versions/` | `200` con `items` y `next_cursor`. |
+| `GET` | `/api/v1/datasets/{dataset_id}/versions/{dataset_version_id}/` | `200` con el detalle de la versión. |
+| `DELETE` | `/api/v1/datasets/{dataset_id}/versions/{dataset_version_id}/` | `204` si la versión no tiene vínculos. |
+
+Las operaciones usan JWT Bearer y se autorizan según la [matriz de permisos por rol](#permisos-por-rol) (recurso `dataset_versions`). El registro toma `created_by_id` del token. La lista ordena de más reciente a más antigua. Usa `limit` entre 1 y 100 (20 por defecto) y pasa `next_cursor` como `cursor` en la página siguiente del mismo dataset.
+
+El alta requiere `storage_uri` y al menos uno entre `version_label` y `version_number`. La referencia admite HTTPS o S3 en un bucket autorizado. `metadata` es opcional y tiene valor inicial `{}`. Si se incluye `checksum`, debe ser un SHA-256 hexadecimal en minúsculas.
+
+Ejemplo con el dataset `42` y valores de almacenamiento ficticios.
+
+```json
+{
+  "version_number": 3,
+  "storage_uri": "s3://biogestor-seed/datasets/42/v3/manifest.json",
+  "checksum": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "metadata": {"file_count": 4}
+}
+```
+
+La lista y el detalle incluyen `has_links`. Un `409` indica un número o etiqueta duplicados en el alta, o vínculos activos al intentar eliminar. El borrado se limita al registro de la versión. Un `404` indica que el recurso no existe bajo el padre solicitado. Los errores usan `application/problem+json`.
+
+## Catálogo de modelos de ML
+
+Todas las operaciones requieren un JWT Bearer y un perfil administrador activo.
+
+| Método | Ruta | Respuesta exitosa |
+| --- | --- | --- |
+| `GET` | `/api/v1/models/` | `200` con `items` y `next_cursor`. |
+| `POST` | `/api/v1/models/` | `201` con el modelo y la cabecera `Location`. |
+| `GET` | `/api/v1/models/{model_id}/` | `200` con el modelo. |
+| `PUT` | `/api/v1/models/{model_id}/` | `200` con los metadatos reemplazados. |
+| `PATCH` | `/api/v1/models/{model_id}/` | `200` con los campos enviados actualizados. |
+| `DELETE` | `/api/v1/models/{model_id}/` | `204` si el modelo no tiene versiones. |
+
+La lista ordena por fecha de creación e identificador descendentes. Admite `limit` entre 1 y 100 (20 por defecto). Para avanzar, envía `next_cursor` como `cursor` en la siguiente petición.
+
+Para crear el modelo, envía `slug`, `name` y `type_id`. Los campos `subtype_id`, `description` y `owner_id` son opcionales. Consulta `/api/v1/catalogs/model_type/` y `/api/v1/catalogs/model_subtype/?type_id=<UUID>` para obtener los IDs. El subtipo debe pertenecer al tipo elegido. Computacional y Estadístico son tipos. Clasificación, Detección y Segmentación son ejemplos de subtipos.
+
+Las categorías anteriores se conservan como datos históricos en PostgreSQL. El contrato vigente usa `type_id`, `subtype_id`, `type_name` y `subtype_name`. El campo legado `type` mantiene compatibilidad con los códigos anteriores.
+
+```json
+{"slug": "clasificador-demo", "name": "Clasificador demo", "type_id": "<UUID de tipo>", "subtype_id": "<UUID de subtipo>"}
+```
+
+`PUT` requiere los mismos campos que `POST` y limpia los opcionales omitidos. `PATCH` conserva los campos omitidos. El UUID, el slug y la fecha de creación permanecen fijos.
+
+La API devuelve `401` si falla la autenticación, `403` si el perfil carece de permiso, `404` si el UUID no existe y `422` por validación de campos. Un slug duplicado o el intento de borrar un modelo con versiones devuelve `409`. Los errores usan `application/problem+json`.
+
+La procedencia se guarda mediante `ModelVersionDatasetVersion`. Cada vínculo une una versión del modelo con la versión exacta del dataset y registra su uso (`training`, `validation` o `test`). Al registrar una versión, PostgreSQL exige al menos un vínculo de entrenamiento en la misma transacción.
+
+### Versiones de modelos
+
+Todas las rutas requieren JWT Bearer y un perfil administrador activo.
+
+| Método | Ruta | Respuesta exitosa |
+| --- | --- | --- |
+| `GET` | `/api/v1/models/{model_id}/versions/` | `200` con `items` y `next_cursor`. |
+| `POST` | `/api/v1/models/{model_id}/versions/` | `201` con la versión registrada y la cabecera `Location`. |
+| `GET` | `/api/v1/models/{model_id}/versions/{model_version_id}/` | `200` con la versión del modelo indicado. |
+| `DELETE` | `/api/v1/models/{model_id}/versions/{model_version_id}/` | `204` si la versión no tiene vínculos. |
+
+La lista ordena por fecha de creación e identificador descendentes. Admite `limit` entre 1 y 100 (20 por defecto) y `cursor` para continuar en el mismo modelo.
+
+El alta requiere `artifact_uri`, al menos uno entre `version_label` y `version_number`, y `dataset_usages`. Admite referencias HTTPS o S3 en un bucket autorizado. `algorithm`, `status_id` y `checksum` son opcionales. El catálogo `model_status` ofrece los UUID de estado.
+
+```json
+{
+  "version_label": "revision-diciembre",
+  "artifact_uri": "s3://biogestor-seed/models/clasificador-demo/v1/model.bin",
+  "checksum": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+  "dataset_usages": [
+    {"dataset_version_id": "ab54e8e4-187a-4222-8222-e5bee2e3b5dc", "usage_type": "training"}
+  ]
+}
+```
+
+Sustituye el UUID del ejemplo por el de una versión de dataset registrada. Cada versión de dataset puede aparecer una vez en la petición y al menos un vínculo debe tener el uso `training`. La versión y sus vínculos se guardan en la misma transacción. `metrics` y `parameters` históricos se consultan en la respuesta.
+
+La API devuelve `409` por un número o etiqueta duplicados en el alta, o al intentar eliminar una versión vinculada. La eliminación se limita al registro de la versión y aplica a registros preexistentes sin vínculos, pues el alta actual exige entrenamiento.
+
+### Modelos vinculados a un dataset
+
+```http
+GET /api/v1/datasets/{dataset_id}/models/
+Authorization: Bearer <access_token>
+```
+
+Lista las versiones de modelo que usan alguna versión del dataset. Cada elemento incluye el modelo (`id`, `name`) y, en `dataset_usages`, solo los vínculos con versiones de ese dataset, ordenados por número de versión. Requiere JWT Bearer y un perfil administrador activo, igual que el catálogo de modelos.
+
+La lista ordena por fecha de creación e identificador descendentes. Admite `limit` entre 1 y 100 (20 por defecto) y `cursor` para continuar en el mismo dataset. Un dataset sin vínculos devuelve `{"items": [], "next_cursor": null}`.
+
+```json
+{
+  "items": [
+    {
+      "id": "6f1c2a4e-9b7d-4c1a-8e2f-3d5b7a9c1e0f",
+      "version_number": 2,
+      "version_label": "2.0.0",
+      "status": "approved",
+      "created_at": "2026-12-10T15:00:00Z",
+      "model": {"id": "0b8e7f3a-2c4d-4e6f-8a1b-9c0d2e4f6a8b", "name": "Clasificador demo"},
+      "dataset_usages": [
+        {
+          "dataset_version_id": "ab54e8e4-187a-4222-8222-e5bee2e3b5dc",
+          "dataset_version_number": 3,
+          "usage_type": "training"
+        }
+      ]
+    }
+  ],
+  "next_cursor": null
+}
+```
+
+La API devuelve `400` si `dataset_id` no es un entero positivo o la consulta es inválida, `401` sin JWT válido o con perfil inactivo, `403` si el perfil no es administrador y `404` si el dataset no existe. Los errores usan `application/problem+json`.
+
 
 ## Usuarios
 
@@ -469,7 +616,7 @@ Authorization: Bearer <access_token>
 
 ```
 
-Lista los usuarios activos que pueden asignarse como investigador responsable de un dataset, ordenados por nombre y sin paginación. Requiere autenticación JWT. Los usuarios con `status = inactive` no aparecen y los métodos distintos de GET responden HTTP 405.
+Lista los usuarios activos que pueden asignarse como investigador responsable de un dataset, ordenados por nombre y sin paginación. Requiere autenticación JWT y un rol con permiso sobre `users`: sin token responde 401 y con un rol sin permiso, 403. Los usuarios con `status = inactive` no aparecen y los métodos distintos de GET responden HTTP 405.
 
 Respuesta (HTTP 200):
 
@@ -636,10 +783,61 @@ coverage run manage.py test
 coverage report --fail-under=70
 ```
 
+## Permisos por rol
+
+Todos los endpoints de datasets, versiones de dataset y usuarios exigen autenticación JWT y, además, que el rol del usuario permita la operación solicitada. La matriz está en `apps/users/permissions.py` (`PERMISSION_MATRIX`) y la aplica la clase `HasRolePermission`.
+
+Cada método HTTP se traduce a una operación: **Ver** (GET, HEAD, OPTIONS), **Crear** (POST), **Editar** (PUT, PATCH) y **Eliminar** (DELETE).
+
+| Rol | Recurso | Ver | Crear | Editar | Eliminar |
+| --- | --- | --- | --- | --- | --- |
+| `administrator` | `datasets` | Sí | Sí | Sí | Sí |
+| `administrator` | `dataset_versions` | Sí | Sí | Sí | Sí |
+| `administrator` | `users` | Sí | Sí | Sí | Sí |
+| Rol sin entrada en la matriz | Todos | No | No | No | No |
+
+Por decisión del PO, `administrator` es el único rol definido. Un rol sin entrada en la matriz no puede realizar ninguna operación (denegación por defecto). Si un endpoint no implementa una operación, responde 405 aunque el rol la tenga permitida.
+
+| Situación | Respuesta |
+| --- | --- |
+| Sin token, token mal formado o expirado | `401` con `WWW-Authenticate: Bearer` |
+| Cuenta sin usuario de plataforma o usuario inactivo | `401` |
+| Usuario activo cuyo rol no permite la operación | `403` |
+| Rol sin permiso que consulta un recurso inexistente | `403` (no revela si existe) |
+
+`GET /api/v1/auth/me/` queda fuera de la matriz: cualquier usuario autenticado y activo puede consultar su propio perfil.
+
+Para agregar un rol:
+
+1. Añádelo a `User.UserRole` y genera la migración.
+2. Dale una entrada en `PERMISSION_MATRIX` con las operaciones permitidas por recurso.
+3. Para un recurso nuevo, define su nombre en `Resource` y en la vista usa `permission_classes = [IsAuthenticated, HasRolePermission]` y `permission_resource`.
+
+Pruebas automáticas de permisos (acceso permitido y denegado por rol y operación):
+
+```bash
+docker compose exec backend python manage.py test apps.users.test_permissions -v 2
+```
+
+El resultado esperado termina en `OK`.
+
+### Matriz de pruebas de permisos
+
+El comando `matriz_permisos` hace peticiones reales a la API con cada tipo de usuario (sin token, token inválido o vencido, usuario inactivo, administrador, rol sin permisos y rol de solo lectura) y compara el código HTTP obtenido con el esperado:
+
+```bash
+docker compose exec backend python manage.py matriz_permisos
+```
+
+Muestra la tabla en la terminal (ID, rol, petición, esperado, obtenido y resultado) y la guarda en `docs/matriz_pruebas_permisos.md`. Con `--salida <carpeta>` se guarda en otra carpeta. Cada ejecución crea una base PostgreSQL con un nombre único, aplica las migraciones y elimina esa base al terminar. Si el nombre ya existe, el comando aborta. La cuenta de PostgreSQL necesita permiso para crear bases. Si algún caso no da el código esperado, el comando termina con error.
+
+Consulta los resultados en [la matriz de pruebas de permisos](docs/matriz_pruebas_permisos.md).
+
 ## Pruebas y calidad
 
 ```bash
 docker compose exec backend python manage.py test
+docker compose exec backend python manage.py matriz_permisos
 docker compose exec backend coverage run manage.py test
 docker compose exec backend coverage report --fail-under=70
 docker compose exec backend ruff check .
@@ -678,12 +876,14 @@ Las credenciales del workflow son exclusivas de CI y no se deben reutilizar en o
 | POSTGRES_PASSWORD         | Contraseña local de PostgreSQL.                                                                                                                        |
 | POSTGRES_HOST             | Host de PostgreSQL desde el proceso Django.                                                                                                             |
 | POSTGRES_PORT             | Puerto de PostgreSQL.                                                                                                                                   |
+| BIOGESTOR_DATASET_VERSION_S3_BUCKETS | Buckets autorizados para versiones, separados por comas. Se requiere al menos uno para registrar por API. |
+| BIOGESTOR_PROBLEM_TYPE_BASE_URL | Base HTTPS de la documentación de tipos de error, incluida la ruta `/problems`. |
 | DJANGO_AUTH_COOKIE_SECURE | Activa `Secure` en las cookies CSRF y refresh. El valor predeterminado es `True`. El ejemplo usa `False` para desarrollo local por HTTP con `DJANGO_DEBUG=True`. Con `DJANGO_DEBUG=False` debe ser `True` y se debe usar HTTPS. |
 
 En un entorno que no sea de desarrollo debe configurarse una clave segura, deshabilitar DJANGO_DEBUG, ajustar los hosts permitidos y activar `DJANGO_AUTH_COOKIE_SECURE=True`.
 
 ## Alcance actual
 
-Incluye el proyecto Django, la estructura modular base, variables de entorno de ejemplo, configuración de PostgreSQL, endpoints de estado de la aplicación y de la base de datos, los modelos de dominio `User` y `Dataset` con sus migraciones, los endpoints autenticados de catálogo, registro y detalle de datasets, la lista autenticada de usuarios activos, autenticación JWT con cookie HttpOnly de refresh, protección CSRF, el comando `seed_data` de datos semilla de desarrollo, pruebas automatizadas y documentación de ejecución.
+Incluye el proyecto Django, la estructura modular base, variables de entorno de ejemplo, configuración de PostgreSQL, endpoints de estado de la aplicación y de la base de datos, los modelos de dominio `User`, `Dataset` y `DatasetVersion` con sus migraciones, los endpoints autenticados de catálogo y versionamiento de datasets, el CRUD del catálogo de modelos de ML, la lista autenticada de usuarios activos, autenticación JWT con cookie HttpOnly de refresh, protección CSRF, el comando `seed_data` de datos semilla de desarrollo, pruebas automatizadas y documentación de ejecución.
 
-No incluye todavía el resto de modelos de dominio, autorización por roles, integración real con S3, contrato de ingesta de BioDynamics ni despliegue de producción.
+Quedan pendientes los roles adicionales al administrador, la configuración de métricas por modelo, la ingestión de resultados de BioDynamics y el despliegue de producción. El catálogo registra referencias a archivos externos.

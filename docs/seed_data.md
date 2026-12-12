@@ -20,15 +20,15 @@ docker compose exec backend python manage.py migrate
 docker compose exec backend python manage.py seed_data
 ~~~
 
-Salida con los modelos que existen hoy (`users` y `datasets`):
+Ejemplo de salida en una base vacía:
 
 ~~~text
 usuarios: 4 creados, 0 ya existían
 datasets: 6 creados, 0 ya existían
-versiones de dataset: omitido (el modelo aún no existe)
-modelos: omitido (el modelo aún no existe)
-versiones de modelo: omitido (el modelo aún no existe)
-modelo-dataset (versiones): omitido (el modelo aún no existe)
+versiones de dataset: 6 creados, 0 ya existían
+modelos: 3 creados, 0 ya existían
+versiones de modelo: 5 creados, 0 ya existían
+modelo-dataset (versiones): 6 creados, 0 ya existían
 experimentos: omitido (el modelo aún no existe)
 observaciones: omitido (el modelo aún no existe)
 Datos semilla cargados.
@@ -54,7 +54,7 @@ Fuera de Docker: `python manage.py seed_data`.
 | Usuarios | 4 | `email` | se actualiza |
 | Datasets | 6 (audio, imagen, video, CSV, texto) | `s3_uri` | se actualiza |
 | Versiones de dataset | 6 | `(dataset, version_number)` | no se toca |
-| Modelos de ML | 3 | `name` | se actualiza |
+| Modelos de ML | 3 | `slug` | se actualiza |
 | Versiones de modelo | 5 | `(model, version_number)` | no se toca |
 | Modelo-dataset | 6 | `(model_version, dataset_version)` | no se toca |
 | Experimentos | 4 | `(dataset_version, model_version, started_at)` | no se toca |
@@ -67,16 +67,16 @@ Relaciones respetadas: cada dataset apunta a un usuario (uno queda sin responsab
 Pruebas del comando:
 
 ~~~bash
-docker compose exec backend python manage.py test apps.datasets.test_seed_data
+docker compose exec backend python manage.py test apps.datasets.tests.test_seed_data
 ~~~
 
 Conteo en la base:
 
 ~~~bash
-docker compose exec backend python manage.py shell -c "from apps.datasets.models import Dataset; from apps.users.models import User; print(User.objects.count(), Dataset.objects.count())"
+docker compose exec backend python manage.py shell -c "from apps.datasets.models import Dataset, DatasetVersion; from apps.users.models import User; print(User.objects.count(), Dataset.objects.count(), DatasetVersion.objects.count())"
 ~~~
 
-Debe imprimir `4 6` en una base vacía. También se puede consultar el catálogo:
+Debe imprimir `4 6 6` después de ejecutar la semilla en una base vacía. Las versiones apuntan a manifiestos S3 ficticios. También se puede consultar el catálogo:
 
 ~~~bash
 curl -i http://127.0.0.1:8080/api/v1/datasets/
@@ -86,14 +86,10 @@ En Windows PowerShell usa `curl.exe` en lugar de `curl`.
 
 ## Modelos aún no implementados
 
-Los seeders de versiones, modelos, experimentos y observaciones se escribieron según el modelo de datos preliminar. Si el modelo Django no existe, el seeder se omite con una advertencia; cuando existe, se siembra. **Si los nombres reales son distintos, hay que ajustar `apps/datasets/management/commands/seed_data.py`.**
+Los seeders de experimentos y observaciones se escribieron según el modelo de datos preliminar. Si el modelo Django no existe, el seeder se omite con una advertencia; cuando existe, se siembra. **Si los nombres reales son distintos, hay que ajustar `apps/datasets/management/commands/seed_data.py`.**
 
 | Entidad | App | Clases candidatas | Campos usados |
 | --- | --- | --- | --- |
-| Versión de dataset | `datasets` | `DatasetVersion` | `dataset`, `version_number`, `storage_uri`, `metadata`, `checksum`, `created_by` |
-| Modelo | `ml_models` | `MLModel`, `Model` | `name`, `type`, `owner` |
-| Versión de modelo | `ml_models` | `ModelVersion` | `model`, `version_number`, `status`, `metrics`, `parameters`, `artifact_uri`, `created_by` |
-| Modelo-dataset | `ml_models` | `ModelVersionDatasetVersion`, `ModelVersionDataset` | `model_version`, `dataset_version`, `usage_type` |
 | Experimento | `experiments` | `Experiment` | `dataset_version`, `model_version`, `executed_by`, `status`, `metrics`, `started_at`, `finished_at` |
 | Observación | `observations` | `Observation`, `Comment` | `kind`, `content`, `author`, `dataset` |
 

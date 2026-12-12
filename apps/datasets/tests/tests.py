@@ -110,6 +110,11 @@ class DatasetPersistenceTests(TestCase):
         self.assertEqual(dataset.farm, "Demo farm")
         self.assertEqual(dataset.type_metadata["resolution"], "1920x1080")
 
+    def test_metadata_defaults_to_empty_object(self):
+        dataset = Dataset.objects.create(name="No metadata", type=Dataset.DatasetType.TEXT)
+
+        self.assertEqual(Dataset.objects.get(pk=dataset.pk).metadata, {})
+
     def test_same_s3_uri_cannot_be_registered_twice(self):
         Dataset.objects.create(name="A", type="audio", s3_uri="s3://biogestor-demo/a/")
 
