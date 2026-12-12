@@ -1,15 +1,21 @@
 """Catálogo y versionado de modelos de ML."""
 
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
+from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator, RegexValidator
 from django.db import models
 
-from apps.datasets.validators import validate_checksum
+from apps.catalogs.models import CatalogEntry
+from apps.datasets.validators import (
+    VERSION_LABEL_PATTERN,
+    validate_checksum,
+    validate_storage_uri,
+    validate_version_label,
+)
 
 SLUG_PATTERN = r"\A[a-z0-9]+(-[a-z0-9]+)*\Z"
 SHORT_TEXT_PATTERN = r"(?s)\A\S(.*\S)?\Z"
-VERSION_LABEL_PATTERN = r"\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z"
 
 
 class ModelType(models.TextChoices):
@@ -32,6 +38,13 @@ class ModelVersionStatus(models.TextChoices):
     OBSOLETE = "obsolete", "Obsolete"
 
 
+MODEL_STATUS_IDS = {
+    code: uuid5(NAMESPACE_URL, f"biogestor:model_status:{code}")
+    for code in ModelVersionStatus.values
+}
+MODEL_STATUS_CODES = {identifier: code for code, identifier in MODEL_STATUS_IDS.items()}
+
+
 class DatasetUsageType(models.TextChoices):
     TRAINING = "training", "Training"
     VALIDATION = "validation", "Validation"
@@ -47,7 +60,21 @@ class Model(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     slug = models.CharField(max_length=80, validators=[RegexValidator(SLUG_PATTERN)])
     name = models.CharField(max_length=160, validators=[RegexValidator(SHORT_TEXT_PATTERN)])
-    type = models.CharField(max_length=20, choices=Type.choices)
+    type = models.CharField(max_length=20, choices=Type.choices, null=True, blank=True)
+    type_entry = models.ForeignKey(
+        CatalogEntry,
+        db_column="type_id",
+        on_delete=models.PROTECT,
+        related_name="type_models",
+    )
+    subtype_entry = models.ForeignKey(
+        CatalogEntry,
+        db_column="subtype_id",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="subtype_models",
+    )
     description = models.CharField(max_length=2000, null=True, blank=True)
     owner = models.ForeignKey(
         "users.User",
@@ -57,7 +84,9 @@ class Model(models.Model):
         related_name="ml_models",
         limit_choices_to={"status": "active"},
     )
+    # Preserved for historical records. Model writes now use the catalog relations.
     category = models.CharField(max_length=20, choices=Category.choices, null=True, blank=True)
+    legacy_catalog_assignment = models.JSONField(default=dict, blank=True, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -71,7 +100,8 @@ class Model(models.Model):
                 condition=models.Q(name__regex=SHORT_TEXT_PATTERN), name="ml_model_name_format"
             ),
             models.CheckConstraint(
-                condition=models.Q(type__in=ModelType.values), name="ml_model_type_valid"
+                condition=models.Q(type__isnull=True) | models.Q(type__in=ModelType.values),
+                name="ml_model_type_valid",
             ),
             models.CheckConstraint(
                 condition=~models.Q(description=""), name="ml_model_description_nonempty"
@@ -87,6 +117,19 @@ class Model(models.Model):
     def __str__(self):
         return self.name
 
+    def clean(self):
+        super().clean()
+        errors = {}
+        if self.type_entry_id and self.type_entry.category != CatalogEntry.Category.MODEL_TYPE:
+            errors["type_entry"] = "El tipo debe pertenecer al catálogo model_type."
+        if self.subtype_entry_id:
+            if self.subtype_entry.category != CatalogEntry.Category.MODEL_SUBTYPE:
+                errors["subtype_entry"] = "El subtipo debe pertenecer al catálogo model_subtype."
+            elif self.type_entry_id and self.subtype_entry.parent_id != self.type_entry_id:
+                errors["subtype_entry"] = "El subtipo debe pertenecer al tipo seleccionado."
+        if errors:
+            raise ValidationError(errors)
+
 
 class ModelVersion(models.Model):
     """Versioned model artifact and its recorded build and evaluation metadata."""
@@ -97,16 +140,30 @@ class ModelVersion(models.Model):
     model = models.ForeignKey(Model, on_delete=models.PROTECT, related_name="versions")
     version_number = models.PositiveIntegerField(validators=[MinValueValidator(1)])
     version_label = models.CharField(
-        max_length=64, blank=True, null=True, validators=[RegexValidator(VERSION_LABEL_PATTERN)]
+        max_length=100,
+        validators=[validate_version_label],
     )
     algorithm = models.CharField(
         max_length=160, blank=True, null=True, validators=[RegexValidator(SHORT_TEXT_PATTERN)]
     )
-    status = models.CharField(max_length=20, choices=Status.choices, default=Status.EXPERIMENTAL)
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.EXPERIMENTAL, null=True
+    )
+    status_entry = models.ForeignKey(
+        CatalogEntry,
+        db_column="status_id",
+        on_delete=models.PROTECT,
+        related_name="model_versions",
+    )
     metrics = models.JSONField(default=dict, blank=True)
     parameters = models.JSONField(default=dict, blank=True)
     artifact_uri = models.CharField(max_length=2048)
-    checksum = models.CharField(max_length=64, validators=[validate_checksum])
+    checksum = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+        validators=[validate_checksum],
+    )
     created_by = models.ForeignKey(
         "users.User", on_delete=models.PROTECT, related_name="model_versions"
     )
@@ -123,12 +180,14 @@ class ModelVersion(models.Model):
             models.UniqueConstraint(
                 fields=["model", "version_number"], name="ml_model_version_number_unique"
             ),
+            models.UniqueConstraint(
+                fields=["model", "version_label"], name="ml_model_version_label_unique"
+            ),
             models.CheckConstraint(
                 condition=models.Q(version_number__gte=1), name="ml_model_version_number_positive"
             ),
             models.CheckConstraint(
-                condition=models.Q(version_label__isnull=True)
-                | models.Q(version_label__regex=VERSION_LABEL_PATTERN),
+                condition=models.Q(version_label__regex=VERSION_LABEL_PATTERN),
                 name="ml_model_version_label_format",
             ),
             models.CheckConstraint(
@@ -137,23 +196,38 @@ class ModelVersion(models.Model):
                 name="ml_model_version_algorithm_format",
             ),
             models.CheckConstraint(
-                condition=models.Q(status__in=ModelVersionStatus.values),
+                condition=models.Q(status__isnull=True)
+                | models.Q(status__in=ModelVersionStatus.values),
                 name="ml_model_version_status_valid",
             ),
             models.CheckConstraint(
-                condition=models.Q(checksum__regex=r"\A[0-9a-f]{64}\Z"),
+                condition=models.Q(checksum__isnull=True)
+                | models.Q(checksum__regex=r"\A[0-9a-f]{64}\Z"),
                 name="ml_model_version_checksum_hex",
             ),
         ]
         indexes = [
             models.Index(fields=["model", "-created_at", "-id"], name="ml_version_list_idx"),
             models.Index(
-                fields=["model", "status", "-created_at", "-id"], name="ml_version_status_list_idx"
+                fields=["model", "status_entry", "-created_at", "-id"],
+                name="ml_version_status_list_idx",
             ),
         ]
 
     def __str__(self):
         return f"{self.model_id} v{self.version_number}"
+
+    def clean(self):
+        super().clean()
+        if (
+            self.status_entry_id
+            and self.status_entry.category != CatalogEntry.Category.MODEL_STATUS
+        ):
+            raise ValidationError({"status_entry": "El estado debe pertenecer a model_status."})
+        try:
+            validate_storage_uri(self.artifact_uri, self.version_number)
+        except ValidationError as error:
+            raise ValidationError({"artifact_uri": error.messages}) from error
 
 
 class ModelVersionDatasetVersion(models.Model):

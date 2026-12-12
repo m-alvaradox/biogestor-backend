@@ -49,10 +49,20 @@ class PermissionMatrixTests(SimpleTestCase):
         self.assertEqual(set(PERMISSION_MATRIX), set(User.UserRole.values))
 
     def test_administrator_has_every_operation_on_every_resource(self):
-        for resource in [Resource.DATASETS, Resource.DATASET_VERSIONS, Resource.USERS]:
+        for resource in [
+            Resource.DATASETS,
+            Resource.DATASET_VERSIONS,
+            Resource.USERS,
+        ]:
             for operation in ALL_OPERATIONS:
                 with self.subTest(resource=resource, operation=operation):
                     self.assertTrue(role_can(User.UserRole.ADMINISTRATOR, resource, operation))
+
+    def test_catalogs_allow_only_read_and_create_for_administrators(self):
+        self.assertEqual(
+            PERMISSION_MATRIX[User.UserRole.ADMINISTRATOR][Resource.CATALOGS],
+            {Operation.VIEW, Operation.CREATE},
+        )
 
     def test_denies_unknown_role_resource_and_operation(self):
         self.assertFalse(role_can(RESEARCHER, Resource.DATASETS, Operation.VIEW))

@@ -1,6 +1,6 @@
 # Matriz de pruebas de permisos
 
-Generada el 08/12/2026 17:02 con `python manage.py matriz_permisos`.
+Generada el 11/12/2026 14:38 con `python manage.py matriz_permisos`.
 
 Cada fila es una petición real a la API. `—` significa sin token.
 

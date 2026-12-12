@@ -25,6 +25,67 @@ class SeedDataTests(TestCase):
         self.assertEqual(User.objects.count(), len(USERS))
         self.assertEqual(Dataset.objects.count(), len(DATASETS))
 
+    def test_seeded_versions_have_labels(self):
+        run_seed()
+
+        for dataset in Dataset.objects.all():
+            for version in dataset.versions.all():
+                self.assertEqual(version.version_label, f"v{version.version_number}")
+                self.assertIsNotNone(version.checksum)
+
+        for model in apps.get_model("ml_models", "Model").objects.all():
+            for version in model.versions.all():
+                self.assertEqual(version.version_label, f"v{version.version_number}")
+                self.assertIsNotNone(version.checksum)
+
+    def test_seeded_models_have_catalog_types(self):
+        run_seed()
+
+        model = apps.get_model("ml_models", "Model").objects.get(slug="aquavoice")
+        self.assertEqual(model.type, "classification")
+        self.assertEqual(model.type_entry.category, "model_type")
+        self.assertEqual(model.type_entry.name, "Computacional")
+        self.assertEqual(model.subtype_entry.name, "Clasificación")
+
+    def test_creates_datasets_with_historical_metadata(self):
+        run_seed()
+
+        dataset = Dataset.objects.get(s3_uri="s3://biogestor-seed/tilapia/audio/batch-001/")
+        self.assertEqual(
+            dataset.metadata,
+            {
+                "microphone": "Hidrófono genérico",
+                "sample_rate": 44100,
+                "species": "Tilapia (Oreochromis niloticus)",
+                "farm": "Camaronera Demo Norte",
+                "pool": "Piscina A-3",
+                "capture_date": "2024-10-12",
+                "license": "CC BY 4.0",
+            },
+        )
+
+    def test_second_run_preserves_custom_and_explicitly_empty_metadata(self):
+        run_seed()
+        custom = Dataset.objects.get(s3_uri="s3://biogestor-seed/tilapia/audio/batch-001/")
+        empty = Dataset.objects.get(s3_uri="s3://biogestor-seed/camaron/audio/batch-002/")
+        custom.metadata = {"custom": ["preservado", None, 3]}
+        custom.save(update_fields=["metadata"])
+        empty.metadata = {}
+        empty.save(update_fields=["metadata"])
+
+        run_seed()
+
+        custom.refresh_from_db()
+        empty.refresh_from_db()
+        self.assertEqual(custom.metadata, {"custom": ["preservado", None, 3]})
+        self.assertEqual(empty.metadata, {})
+
+    def test_seeded_datasets_keep_storage_uri_alias_in_sync(self):
+        run_seed()
+
+        for dataset in Dataset.objects.all():
+            self.assertEqual(dataset.storage_uri, dataset.s3_uri)
+
     def test_running_twice_does_not_duplicate(self):
         run_seed()
         run_seed()

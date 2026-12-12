@@ -141,6 +141,7 @@ class Command(BaseCommand):
         version = DatasetVersion.objects.create(
             dataset=dataset,
             version_number=1,
+            version_label="v1",
             storage_uri=f"s3://{BUCKET}/matriz/v1/data.csv",
             checksum=CHECKSUM,
             created_by=admin,

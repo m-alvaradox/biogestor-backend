@@ -40,6 +40,7 @@ METHOD_OPERATIONS = {
 
 
 class Resource:
+    CATALOGS = "catalogs"
     DATASETS = "datasets"
     DATASET_VERSIONS = "dataset_versions"
     USERS = "users"
@@ -49,6 +50,7 @@ class Resource:
 # Only the administrator role exists for now (PO decision), with full access.
 PERMISSION_MATRIX = {
     User.UserRole.ADMINISTRATOR: {
+        Resource.CATALOGS: frozenset({Operation.VIEW, Operation.CREATE}),
         Resource.DATASETS: ALL_OPERATIONS,
         Resource.DATASET_VERSIONS: ALL_OPERATIONS,
         Resource.USERS: ALL_OPERATIONS,

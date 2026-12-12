@@ -18,12 +18,16 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
+from apps.catalogs.defaults import dataset_label_id
 from apps.datasets.models import Dataset
+from apps.ml_models.catalog_defaults import ensure_model_catalog, find_model_type, legacy_subtype
+from apps.ml_models.models import MODEL_STATUS_IDS
 from apps.users.models import User
 
 # Nombres de clase esperados por entidad (app, [candidatos])
 
 MODEL_CANDIDATES = {
+    "catalog_entry": ("catalogs", ["CatalogEntry"]),
     "dataset_version": ("datasets", ["DatasetVersion"]),
     "ml_model": ("ml_models", ["MLModel", "Model"]),
     "model_version": ("ml_models", ["ModelVersion"]),
@@ -331,6 +335,42 @@ def seed_users():
     return created_count, len(USERS)
 
 
+def _available_key(metadata, key):
+    if key not in metadata:
+        return key
+
+    index = 2
+    candidate = f"{key}_{index}"
+    while candidate in metadata:
+        index += 1
+        candidate = f"{key}_{index}"
+    return candidate
+
+
+def historical_metadata(data):
+    type_metadata = data.get("type_metadata")
+    if isinstance(type_metadata, dict):
+        metadata = dict(type_metadata)
+    elif type_metadata is None:
+        metadata = {}
+    else:
+        metadata = {"type_metadata": type_metadata}
+
+    for field_name in ("species", "farm", "pool", "capture_date", "license"):
+        value = data.get(field_name)
+        if value is None:
+            continue
+        if field_name == "capture_date":
+            value = value.isoformat()
+
+        key = _available_key(metadata, field_name)
+        if key != field_name:
+            key = _available_key(metadata, f"legacy_{field_name}")
+        metadata[key] = value
+
+    return metadata
+
+
 def seed_datasets():
     created_count = 0
     for data in DATASETS:
@@ -338,7 +378,23 @@ def seed_datasets():
         s3_uri = data.pop("s3_uri")
         owner_email = data.pop("owner_email", None)
         data["owner"] = user(owner_email) if owner_email else None
-        _, created = Dataset.objects.update_or_create(s3_uri=s3_uri, defaults=data)
+        data["metadata"] = historical_metadata(data)
+        data["storage_uri"] = s3_uri
+        data["type_entry_id"] = dataset_label_id("dataset_type", data["type"])
+        data["status_entry_id"] = dataset_label_id("dataset_status", data.get("status", "active"))
+        dataset, created = Dataset.objects.get_or_create(
+            s3_uri=s3_uri,
+            defaults=data,
+        )
+        if not created:
+            data.pop("metadata")
+            data.pop("storage_uri")
+            # Keep classifications selected after the original seed run.
+            data.pop("type_entry_id")
+            data.pop("status_entry_id")
+            data.pop("type")
+            data.pop("status", None)
+            Dataset.objects.filter(pk=dataset.pk).update(**data)
         created_count += created
     return created_count, len(DATASETS)
 
@@ -356,6 +412,7 @@ def seed_dataset_versions():
             version_number=number,
             defaults={
                 "storage_uri": storage_uri,
+                "version_label": f"v{number}",
                 "metadata": dataset.type_metadata or {},
                 "checksum": fake_checksum(storage_uri),
                 "created_by": user(creator),
@@ -369,11 +426,18 @@ def seed_ml_models():
     ml_model = get_model_or_none("ml_model")
     if ml_model is None:
         return None
+    catalog_entry = get_model_or_none("catalog_entry")
+    if catalog_entry is None:
+        return None
+    ensure_model_catalog(catalog_entry.objects)
+    parent = find_model_type(catalog_entry.objects, "computational")
     created_count = 0
     for data in ML_MODELS:
         data = dict(data)
         slug = data.pop("slug")
         data["owner"] = user(data.pop("owner_email"))
+        data["type_entry_id"] = parent.pk
+        data["subtype_entry_id"] = legacy_subtype(catalog_entry.objects, parent.pk, data["type"]).pk
         _, created = ml_model.objects.update_or_create(slug=slug, defaults=data)
         created_count += created
     return created_count, len(ML_MODELS)
@@ -392,9 +456,11 @@ def seed_model_versions():
             version_number=number,
             defaults={
                 "status": status,
+                "status_entry_id": MODEL_STATUS_IDS[status],
                 "metrics": metrics,
                 "parameters": parameters,
                 "artifact_uri": artifact_uri,
+                "version_label": f"v{number}",
                 "checksum": fake_checksum(artifact_uri),
                 "created_by": user(creator),
             },
