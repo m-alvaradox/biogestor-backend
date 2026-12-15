@@ -15,7 +15,7 @@ class UserModelTests(TestCase):
         user.save()
 
         saved = User.objects.get(pk=user.pk)
-        self.assertEqual(saved.role, User.UserRole.ADMINISTRATOR)
+        self.assertEqual(saved.role_id, User.UserRole.ADMINISTRATOR)
         self.assertEqual(saved.status, User.UserStatus.ACTIVE)
         self.assertEqual(str(saved), "Ana Lima <ana@example.com>")
 
@@ -27,7 +27,7 @@ class UserModelTests(TestCase):
         self.assertIn("email", error.exception.message_dict)
 
     def test_only_defined_roles_are_valid(self):
-        user = User(name="Carlos", email="carlos@example.com", role="data_scientist")
+        user = User(name="Carlos", email="carlos@example.com", role_id="data_scientist")
 
         with self.assertRaises(ValidationError) as error:
             user.full_clean()

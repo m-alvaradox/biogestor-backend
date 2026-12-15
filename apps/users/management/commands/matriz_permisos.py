@@ -26,7 +26,7 @@ from rest_framework_simplejwt.tokens import AccessToken
 
 from apps.datasets.models import Dataset, DatasetVersion
 from apps.users import permissions
-from apps.users.models import User
+from apps.users.models import Role, User
 from apps.users.permissions import Operation, Resource
 
 API = "/api/v1"
@@ -122,7 +122,9 @@ class Command(BaseCommand):
     def crear_perfil(self, username, role=User.UserRole.ADMINISTRATOR, **fields):
         email = f"{username}@matriz.local"
         account = get_user_model().objects.create_user(username=username, email=email)
-        return User.objects.create(name=username, email=email, role=role, account=account, **fields)
+        return User.objects.create(
+            name=username, email=email, role_id=role, account=account, **fields
+        )
 
     def token(self, perfil, vencido=False):
         access = AccessToken.for_user(perfil.account)
@@ -131,6 +133,11 @@ class Command(BaseCommand):
         return str(access)
 
     def ejecutar_casos(self):
+        for code in (ROL_SIN_PERMISOS, ROL_SOLO_LECTURA):
+            Role.objects.get_or_create(
+                code=code,
+                defaults={"name": f"Matriz: {code} ({uuid4().hex})"},
+            )
         admin = self.crear_perfil("matriz-admin")
         sin_permisos = self.crear_perfil("matriz-sin-permisos", role=ROL_SIN_PERMISOS)
         lector = self.crear_perfil("matriz-lector", role=ROL_SOLO_LECTURA)

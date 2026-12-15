@@ -14,7 +14,7 @@ from psycopg import sql
 
 from apps.datasets.models import Dataset
 
-from .models import User
+from .models import Role, User
 
 
 class MatrizPermisosCommandTests(TestCase):
@@ -31,11 +31,13 @@ class MatrizPermisosCommandTests(TestCase):
         self.assertIn("| RO-12 | Rol sin permisos | GET /datasets/ | 403 | 403 | PASÓ |", matriz)
 
     def test_leaves_no_data_behind(self):
+        role_codes = set(Role.objects.values_list("code", flat=True))
         with tempfile.TemporaryDirectory() as carpeta:
             call_command("matriz_permisos", salida=carpeta, base_actual=True, stdout=StringIO())
 
         self.assertFalse(Dataset.objects.exists())
         self.assertFalse(User.objects.exists())
+        self.assertEqual(set(Role.objects.values_list("code", flat=True)), role_codes)
 
 
 class MatrizPermisosPostgreSQLTests(TransactionTestCase):

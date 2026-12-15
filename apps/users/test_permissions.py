@@ -16,7 +16,7 @@ from apps.datasets.models import Dataset, DatasetVersion
 from apps.datasets.views import DatasetListView
 
 from . import permissions
-from .models import User
+from .models import Role, User
 from .permissions import (
     ALL_OPERATIONS,
     INACTIVE_PROFILE_MESSAGE,
@@ -40,8 +40,8 @@ def create_profile(username, role=User.UserRole.ADMINISTRATOR, **fields):
     """Create a Django account and its linked platform user with the given role."""
     email = f"{username}@example.com"
     account = get_user_model().objects.create_user(username=username, email=email)
-    # objects.create() skips full_clean(), so a role outside UserRole can be stored.
-    return User.objects.create(name=username, email=email, role=role, account=account, **fields)
+    Role.objects.get_or_create(code=role, defaults={"name": role.title()})
+    return User.objects.create(name=username, email=email, role_id=role, account=account, **fields)
 
 
 class PermissionMatrixTests(SimpleTestCase):

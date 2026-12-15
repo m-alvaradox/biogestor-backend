@@ -3,7 +3,15 @@
 from django.contrib.auth import get_user_model
 from rest_framework.test import APITestCase
 
-from .models import User
+from .models import Role, User
+
+
+def ensure_administrator_role():
+    """Restore the seeded role for tests that run after a database flush."""
+    Role.objects.get_or_create(
+        code=User.UserRole.ADMINISTRATOR,
+        defaults={"name": "Administrator"},
+    )
 
 
 class AuthenticatedAPITestCase(APITestCase):
@@ -22,7 +30,7 @@ class AuthenticatedAPITestCase(APITestCase):
         self.profile = User.objects.create(
             name="API Tester",
             email="api-tester@example.com",
-            role=self.role,
+            role_id=self.role,
             account=self.account,
         )
         self.client.force_authenticate(user=self.account)
