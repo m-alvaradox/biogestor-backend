@@ -7,7 +7,7 @@ from django.urls import reverse
 from apps.ml_models.catalog_defaults import ensure_model_catalog, model_type_id
 from apps.users.testing import AuthenticatedAPITestCase
 
-from .models import CatalogEntry
+from .models import CatalogEntry, OrganizationSettings
 
 
 def create_model_types():
@@ -199,7 +199,7 @@ class CatalogEntryPostgresConstraintTests(TransactionTestCase):
     def test_database_enforces_hierarchy(self):
         model_type = CatalogEntry.objects.create(
             category=CatalogEntry.Category.MODEL_TYPE,
-            name="Classification",
+            name="Tipo para probar jerarquía",
         )
         dataset_type = CatalogEntry.objects.create(
             category=CatalogEntry.Category.DATASET_TYPE,
@@ -226,6 +226,29 @@ class CatalogEntryPostgresConstraintTests(TransactionTestCase):
                 name="Missing parent",
                 parent=None,
             )
+
+    def test_database_rejects_reclassifying_a_type_with_an_inactive_subtype(self):
+        parent = CatalogEntry.objects.create(
+            category=CatalogEntry.Category.MODEL_TYPE,
+            name="Tipo de prueba",
+        )
+        child = CatalogEntry.objects.create(
+            category=CatalogEntry.Category.MODEL_SUBTYPE,
+            name="Subtipo histórico",
+            parent=parent,
+            is_active=False,
+        )
+
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            CatalogEntry.objects.filter(pk=parent.pk).update(
+                category=CatalogEntry.Category.DATASET_TYPE,
+            )
+
+        parent.refresh_from_db()
+        child.refresh_from_db()
+        self.assertEqual(parent.category, CatalogEntry.Category.MODEL_TYPE)
+        self.assertEqual(child.parent_id, parent.pk)
+        self.assertFalse(child.is_active)
 
 
 class CatalogEntryMigrationTests(TransactionTestCase):
@@ -261,3 +284,61 @@ class CatalogEntryMigrationTests(TransactionTestCase):
             parent_id=model_type.pk,
         )
         self.assertEqual(subtype.parent_id, model_type.pk)
+
+    def test_s4_01_upgrade_preserves_historical_catalog_references(self):
+        self.addCleanup(self.restore_latest_migrations)
+        model_target = ("ml_models", "0015_model_type_subtype_taxonomy")
+        before = [("catalogs", "0005_seed_dataset_labels"), model_target]
+        after = [("catalogs", "0008_protect_catalog_hierarchy"), model_target]
+
+        executor = MigrationExecutor(connection)
+        executor.migrate(before)
+        old_apps = executor.loader.project_state(before).apps
+        old_catalog = old_apps.get_model("catalogs", "CatalogEntry")
+        old_model = old_apps.get_model("ml_models", "Model")
+
+        parent, _ = old_catalog.objects.get_or_create(
+            pk=model_type_id("computational"),
+            defaults={"category": "model_type", "name": "Computacional"},
+        )
+        subtype = old_catalog.objects.create(
+            category="model_subtype",
+            name="Subtipo histórico de prueba",
+            parent_id=parent.pk,
+            is_active=False,
+        )
+        model = old_model.objects.create(
+            name="Modelo histórico de prueba",
+            slug="modelo-historico-s401",
+            type_entry_id=parent.pk,
+            subtype_entry_id=subtype.pk,
+        )
+
+        ids = [parent.pk, subtype.pk]
+        fields = ("id", "category", "name", "parent_id", "is_active")
+        expected = list(old_catalog.objects.filter(pk__in=ids).order_by("pk").values(*fields))
+
+        executor = MigrationExecutor(connection)
+        executor.migrate(after)
+        new_apps = executor.loader.project_state(after).apps
+        new_catalog = new_apps.get_model("catalogs", "CatalogEntry")
+        new_model = new_apps.get_model("ml_models", "Model")
+
+        actual = list(new_catalog.objects.filter(pk__in=ids).order_by("pk").values(*fields))
+        self.assertEqual(actual, expected)
+
+        migrated = new_model.objects.get(pk=model.pk)
+        self.assertEqual(migrated.type_entry_id, parent.pk)
+        self.assertEqual(migrated.subtype_entry_id, subtype.pk)
+        self.assertFalse(migrated.subtype_entry.is_active)
+
+
+class OrganizationSettingsTests(TestCase):
+    def test_migration_initializes_biodynamics(self):
+        settings = OrganizationSettings.objects.get(pk=1)
+        self.assertEqual(settings.name, "BioDynamics")
+        self.assertIsNone(settings.updated_by_id)
+
+    def test_database_rejects_id_other_than_one(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            OrganizationSettings.objects.create(pk=2, name="Otra organización")
