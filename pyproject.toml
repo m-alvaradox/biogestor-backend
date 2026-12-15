@@ -12,6 +12,7 @@ quote-style = "double"
 [tool.coverage.run]
 branch = true
 source = [
+    "apps.catalogs.models",
     "apps.core.views",
     "apps.core.models",
     "apps.core.pagination",
