@@ -6,8 +6,8 @@
 - 403 (PermissionDenied): the platform user is active, but its role cannot perform that
   operation on that resource.
 
-To grant a new role, add it to ``User.UserRole`` and give it an entry in
-``PERMISSION_MATRIX``. A role without an entry is denied everything.
+This check uses the S3-03 matrix until S4-06 switches to stored grants.
+A role without a matrix entry is denied everything.
 """
 
 from django.core.exceptions import ImproperlyConfigured
@@ -99,4 +99,4 @@ class HasRolePermission(BasePermission):
         if operation is None:
             return False
 
-        return role_can(profile.role, resource, operation)
+        return role_can(profile.role_id, resource, operation)

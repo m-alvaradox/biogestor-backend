@@ -11,7 +11,8 @@ from django.test import TransactionTestCase, override_settings
 from rest_framework.test import APIClient, APITestCase
 from rest_framework_simplejwt.tokens import AccessToken
 
-from apps.users.models import User
+from apps.users.models import Role, User
+from apps.users.testing import ensure_administrator_role
 
 from ..models import Dataset, DatasetVersion
 
@@ -38,7 +39,7 @@ class DatasetVersionTests(APITestCase):
             name="Lector",
             email="version-reader@example.com",
             account=reader_account,
-            role="data_scientist",
+            role=Role.objects.create(code="data_scientist", name="Ciencia de datos"),
         )
 
     def setUp(self):
@@ -568,11 +569,11 @@ class DatasetVersionTests(APITestCase):
 class DatasetVersionConcurrentNumberTests(TransactionTestCase):
     def setUp(self):
         super().setUp()
+        ensure_administrator_role()
         account = get_user_model().objects.create_user(username="concurrent-dataset-version")
         self.profile = User.objects.create(
             name="Administrador concurrente",
             email="concurrent-dataset-version@example.com",
-            role=User.UserRole.ADMINISTRATOR,
             account=account,
         )
         self.dataset = Dataset.objects.create(name="Concurrente", type=Dataset.DatasetType.AUDIO)

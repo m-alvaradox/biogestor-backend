@@ -43,7 +43,7 @@ class CanManageModels(BasePermission):
         profile = get_profile(request.user)
         if profile is None or not profile.is_active:
             raise NotAuthenticated()
-        return profile.role == User.UserRole.ADMINISTRATOR
+        return profile.role_id == User.UserRole.ADMINISTRATOR
 
 
 class ModelConflict(APIException):

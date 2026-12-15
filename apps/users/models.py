@@ -2,18 +2,67 @@
 
 from django.conf import settings
 from django.db import models
+from django.db.models.functions import Concat
+
+
+class Permission(models.Model):
+    """One delegable operation on a platform resource."""
+
+    code = models.CharField(max_length=100, unique=True)
+    name = models.CharField(max_length=150)
+    resource = models.CharField(max_length=100)
+    operation = models.CharField(max_length=50)
+
+    class Meta:
+        ordering = ["code"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("resource", "operation"), name="unique_permission_resource_operation"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(code=Concat("resource", models.Value("."), "operation")),
+                name="permission_code_matches_resource_operation",
+            ),
+        ]
+
+    def __str__(self):
+        return self.code
+
+
+class Role(models.Model):
+    """A named set of delegable permissions with a stable code."""
+
+    code = models.CharField(max_length=30, primary_key=True)
+    name = models.CharField(max_length=100, unique=True)
+    description = models.TextField(blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    permissions = models.ManyToManyField(Permission, blank=True, related_name="roles")
+
+    class Meta:
+        ordering = ["name"]
+
+    def allows(self, resource, operation):
+        return (
+            self.is_active
+            and self.permissions.filter(resource=resource, operation=operation).exists()
+        )
+
+    def __str__(self):
+        return self.name
 
 
 class User(models.Model):
     """Person responsible for datasets and other assets.
 
     Credentials live in the linked Django account (``account``), so the
-    password is hashed and checked by ``django.contrib.auth``. Permissions
-    per role belong to another deliverable.
+    password is hashed and checked by ``django.contrib.auth``. The role stores
+    the profile’s delegable permissions.
     """
 
     class UserRole(models.TextChoices):
-        # Only the administrator role for now (PO decision).
+        # Stable code for the legacy platform administrator.
         ADMINISTRATOR = "administrator", "Administrator"
 
     class UserStatus(models.TextChoices):
@@ -22,7 +71,13 @@ class User(models.Model):
 
     name = models.CharField(max_length=150)
     email = models.EmailField(unique=True)
-    role = models.CharField(max_length=30, choices=UserRole.choices, default=UserRole.ADMINISTRATOR)
+    role = models.ForeignKey(
+        Role,
+        on_delete=models.PROTECT,
+        db_column="role",
+        default=UserRole.ADMINISTRATOR,
+        related_name="profiles",
+    )
     dept = models.CharField(max_length=100, blank=True)
     status = models.CharField(max_length=20, choices=UserStatus.choices, default=UserStatus.ACTIVE)
     account = models.OneToOneField(

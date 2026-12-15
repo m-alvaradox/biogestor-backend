@@ -14,7 +14,8 @@ from rest_framework_simplejwt.tokens import AccessToken
 
 from apps.catalogs.models import CatalogEntry
 from apps.datasets.models import Dataset, DatasetVersion
-from apps.users.models import User
+from apps.users.models import Role, User
+from apps.users.testing import ensure_administrator_role
 
 from .catalog_defaults import ensure_model_catalog, model_subtype_id, model_type_id
 from .models import MODEL_STATUS_IDS, Model, ModelVersion, ModelVersionDatasetVersion
@@ -59,7 +60,7 @@ class ModelAPITests(APITestCase):
             name="Lector",
             email="model-reader@example.com",
             account=accounts.create_user(username="model-reader"),
-            role="data_scientist",
+            role=Role.objects.create(code="data_scientist", name="Ciencia de datos"),
         )
         cls.inactive = User.objects.create(
             name="Perfil inactivo",
@@ -1371,6 +1372,7 @@ class ModelAPITests(APITestCase):
 class ModelVersionTrainingTests(TransactionTestCase):
     def setUp(self):
         super().setUp()
+        ensure_administrator_role()
         ensure_model_types()
 
     def test_cannot_commit_model_version_with_only_validation_data(self):
@@ -1415,6 +1417,7 @@ class ModelVersionTrainingTests(TransactionTestCase):
 class ModelVersionConcurrentNumberTests(TransactionTestCase):
     def setUp(self):
         super().setUp()
+        ensure_administrator_role()
         ensure_model_types()
         account = get_user_model().objects.create_user(username="concurrent-model-version")
         self.admin = User.objects.create(

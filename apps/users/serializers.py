@@ -10,12 +10,16 @@ class UserSummarySerializer(serializers.ModelSerializer):
 
 
 class UserListSerializer(serializers.ModelSerializer):
+    role = serializers.CharField(source="role_id", read_only=True)
+
     class Meta:
         model = User
         fields = ["id", "name", "email", "role", "dept", "status"]
 
 
 class CurrentUserSerializer(serializers.ModelSerializer):
+    role = serializers.CharField(source="role_id", read_only=True)
+
     class Meta:
         model = User
         fields = ["id", "name", "email", "role", "dept"]

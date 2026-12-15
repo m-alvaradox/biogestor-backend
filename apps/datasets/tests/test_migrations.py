@@ -12,6 +12,7 @@ from apps.datasets.serializers import DatasetUpdateSerializer
 from apps.ml_models.catalog_defaults import model_type_id
 from apps.ml_models.models import MODEL_STATUS_IDS
 from apps.users.models import User
+from apps.users.testing import ensure_administrator_role
 
 from .adp12_fixture import (
     ARTIFACT_URI,
@@ -62,14 +63,15 @@ def migrate_to_latest():
     executor.migrate(executor.loader.graph.leaf_nodes())
 
 
-def restore_latest_migrations_after_test(test_case):
+def prepare_migration_test(test_case):
     test_case.addCleanup(migrate_to_latest)
+    ensure_administrator_role()
 
 
 @tag("migration_executor")
 class Adp12UpgradeTests(TransactionTestCase):
     def test_upgrades_legacy_data_and_retains_exact_version_relationships(self):
-        self.addCleanup(migrate_to_latest)
+        prepare_migration_test(self)
         executor = MigrationExecutor(connection)
         targets = [("datasets", "0003_datasetversion"), LEGACY_TARGET]
         executor.migrate(targets)
@@ -123,7 +125,7 @@ class Adp12UpgradeTests(TransactionTestCase):
 @tag("migration_executor")
 class ModelTaxonomyMigrationTests(TransactionTestCase):
     def test_migrates_legacy_types_and_preserves_custom_and_unclassified_assignments(self):
-        restore_latest_migrations_after_test(self)
+        prepare_migration_test(self)
         old_target = [("ml_models", "0013_finalize_modelversion_status")]
         executor = MigrationExecutor(connection)
         executor.migrate(old_target)
@@ -179,7 +181,7 @@ class DatasetHistoricalMetadataMigrationTests(TransactionTestCase):
 
     def setUp(self):
         super().setUp()
-        restore_latest_migrations_after_test(self)
+        prepare_migration_test(self)
         executor = MigrationExecutor(connection)
         executor.migrate([self.migrate_from])
         old_apps = executor.loader.project_state([self.migrate_from]).apps
@@ -294,7 +296,7 @@ class DatasetMetadataRepairMigrationTests(TransactionTestCase):
 
     def setUp(self):
         super().setUp()
-        restore_latest_migrations_after_test(self)
+        prepare_migration_test(self)
         executor = MigrationExecutor(connection)
         executor.migrate([self.migrate_from])
         old_apps = executor.loader.project_state([self.migrate_from]).apps
@@ -365,7 +367,7 @@ class DatasetStorageUriMigrationTests(TransactionTestCase):
 
     def setUp(self):
         super().setUp()
-        restore_latest_migrations_after_test(self)
+        prepare_migration_test(self)
         executor = MigrationExecutor(connection)
         executor.migrate([self.migrate_from])
         old_apps = executor.loader.project_state([self.migrate_from]).apps
@@ -437,7 +439,7 @@ class DatasetS3UriLengthMigrationTests(TransactionTestCase):
 
     def setUp(self):
         super().setUp()
-        restore_latest_migrations_after_test(self)
+        prepare_migration_test(self)
         executor = MigrationExecutor(connection)
         executor.migrate([self.migrate_from])
         old_apps = executor.loader.project_state([self.migrate_from]).apps
@@ -461,7 +463,6 @@ class DatasetS3UriLengthMigrationTests(TransactionTestCase):
         User.objects.create(
             name="Migration API Tester",
             email="migration-api-tester@example.com",
-            role=User.UserRole.ADMINISTRATOR,
             account=account,
         )
         self.client = APIClient()
@@ -501,7 +502,7 @@ class DatasetVersionLabelMigrationTests(TransactionTestCase):
 
     def setUp(self):
         super().setUp()
-        restore_latest_migrations_after_test(self)
+        prepare_migration_test(self)
         executor = MigrationExecutor(connection)
         executor.migrate([self.migrate_from])
         old_apps = executor.loader.project_state([self.migrate_from]).apps
@@ -603,7 +604,7 @@ class ModelVersionLabelMigrationTests(TransactionTestCase):
 
     def setUp(self):
         super().setUp()
-        restore_latest_migrations_after_test(self)
+        prepare_migration_test(self)
         executor = MigrationExecutor(connection)
         migrate_from = [("datasets", "0011_datasetversion_version_label"), self.migrate_from]
         executor.migrate(migrate_from)
@@ -743,7 +744,7 @@ class DatasetVersionChecksumMigrationTests(TransactionTestCase):
 
     def setUp(self):
         super().setUp()
-        restore_latest_migrations_after_test(self)
+        prepare_migration_test(self)
         executor = MigrationExecutor(connection)
         executor.migrate([self.migrate_from])
         old_apps = executor.loader.project_state([self.migrate_from]).apps
@@ -786,7 +787,7 @@ class ModelVersionChecksumMigrationTests(TransactionTestCase):
 
     def setUp(self):
         super().setUp()
-        restore_latest_migrations_after_test(self)
+        prepare_migration_test(self)
         executor = MigrationExecutor(connection)
         migrate_from = [("datasets", "0013_datasetversion_label_constraints"), self.migrate_from]
         executor.migrate(migrate_from)
@@ -860,7 +861,7 @@ class ModelCatalogMigrationTests(TransactionTestCase):
 
     def setUp(self):
         super().setUp()
-        restore_latest_migrations_after_test(self)
+        prepare_migration_test(self)
         executor = MigrationExecutor(connection)
         migrate_from = [
             ("catalogs", "0003_catalog_hierarchy_trigger"),

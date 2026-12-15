@@ -5,6 +5,7 @@ from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
 
 from apps.ml_models.catalog_defaults import ensure_model_catalog, model_type_id
+from apps.users.models import Role
 from apps.users.testing import AuthenticatedAPITestCase
 
 from .models import CatalogEntry
@@ -187,7 +188,7 @@ class CatalogEntryApiTests(AuthenticatedAPITestCase):
         payload["name"] = "Otro subtipo"
         self.assertEqual(self.client.post(subtypes_url, payload, format="json").status_code, 422)
 
-        self.profile.role = "data_scientist"
+        self.profile.role = Role.objects.create(code="data_scientist", name="Ciencia de datos")
         self.profile.save(update_fields=["role"])
         self.assertEqual(
             self.client.post(types_url, {"name": "Sin permiso"}, format="json").status_code, 403
