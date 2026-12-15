@@ -83,3 +83,24 @@ class CatalogEntry(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class OrganizationSettings(models.Model):
+    id = models.SmallIntegerField(primary_key=True, default=1, editable=False)
+    name = models.CharField(max_length=150)
+    updated_by = models.ForeignKey(
+        "users.User",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(id=1),
+                name="organization_settings_singleton",
+            ),
+        ]
