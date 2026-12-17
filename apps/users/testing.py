@@ -1,17 +1,34 @@
 """Test helpers shared by the API test suites."""
 
+from importlib import import_module
+
 from django.contrib.auth import get_user_model
 from rest_framework.test import APITestCase
 
-from .models import Role, User
+from .models import Permission, Role, User
+
+_seed = import_module("apps.users.migrations.0004_profile_role")
 
 
 def ensure_administrator_role():
-    """Restore the seeded role for tests that run after a database flush."""
-    Role.objects.get_or_create(
+    """Restore the seeded role, permissions and grants for tests that run after a flush."""
+    role, _ = Role.objects.get_or_create(
         code=User.UserRole.ADMINISTRATOR,
         defaults={"name": "Administrator"},
     )
+    for resource, operations in _seed.RESOURCE_OPERATIONS.items():
+        for operation in operations:
+            permission, _ = Permission.objects.get_or_create(
+                code=f"{resource}.{operation}",
+                defaults={
+                    "name": f"{operation} {resource}",
+                    "resource": resource,
+                    "operation": operation,
+                },
+            )
+            if operation in _seed.LEGACY_ADMIN_GRANTS.get(resource, ()):
+                role.permissions.add(permission)
+    return role
 
 
 class AuthenticatedAPITestCase(APITestCase):
@@ -26,6 +43,7 @@ class AuthenticatedAPITestCase(APITestCase):
 
     def setUp(self):
         super().setUp()
+        ensure_administrator_role()
         self.account = get_user_model().objects.create_user(username="api-tester")
         self.profile = User.objects.create(
             name="API Tester",

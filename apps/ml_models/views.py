@@ -7,10 +7,10 @@ from django.db.models import Max, Prefetch, ProtectedError, prefetch_related_obj
 from django.urls import reverse
 from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema
 from rest_framework import status
-from rest_framework.exceptions import APIException, NotAuthenticated, ParseError, ValidationError
+from rest_framework.exceptions import APIException, ParseError, ValidationError
 from rest_framework.generics import GenericAPIView, get_object_or_404
 from rest_framework.parsers import JSONParser
-from rest_framework.permissions import BasePermission, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 
@@ -21,7 +21,7 @@ from apps.datasets.models import Dataset, DatasetVersion
 from apps.datasets.validators import available_version_label, validate_storage_uri
 from apps.datasets.views import _parse_dataset_id
 from apps.users.authentication import get_profile
-from apps.users.models import User
+from apps.users.permissions import HasRolePermission, Resource
 
 from .models import MODEL_STATUS_IDS, Model, ModelVersion, ModelVersionDatasetVersion
 from .serializers import (
@@ -34,16 +34,6 @@ from .serializers import (
 
 MODEL_ID = OpenApiParameter("model_id", OpenApiTypes.UUID, OpenApiParameter.PATH)
 MODEL_VERSION_ID = OpenApiParameter("model_version_id", OpenApiTypes.UUID, OpenApiParameter.PATH)
-
-
-class CanManageModels(BasePermission):
-    message = "El catálogo de modelos requiere un perfil de administrador activo."
-
-    def has_permission(self, request, view):
-        profile = get_profile(request.user)
-        if profile is None or not profile.is_active:
-            raise NotAuthenticated()
-        return profile.role_id == User.UserRole.ADMINISTRATOR
 
 
 class ModelConflict(APIException):
@@ -67,7 +57,8 @@ def _version_constraint_name(error):
 
 
 class ModelAPIView(ProblemDetailsMixin, GenericAPIView):
-    permission_classes = [IsAuthenticated, CanManageModels]
+    permission_classes = [IsAuthenticated, HasRolePermission]
+    permission_resource = Resource.MODELS
     parser_classes = [JSONParser]
     renderer_classes = [JSONRenderer]
     queryset = Model.objects.all()
@@ -189,6 +180,8 @@ VERSION_DATASET_USAGES = Prefetch(
 
 @extend_schema(tags=["Versiones de modelos"], parameters=[MODEL_ID])
 class ModelVersionListView(ModelAPIView):
+    permission_resource = Resource.MODEL_VERSIONS
+
     @extend_schema(
         operation_id="models_versions_list",
         parameters=[
@@ -318,6 +311,8 @@ class ModelVersionListView(ModelAPIView):
 
 @extend_schema(tags=["Versiones de modelos"], parameters=[MODEL_ID, MODEL_VERSION_ID])
 class ModelVersionDetailView(ModelAPIView):
+    permission_resource = Resource.MODEL_VERSIONS
+
     @extend_schema(responses={200: ModelVersionSerializer, **problem_responses(400, 401, 403, 404)})
     def get(self, request, model_id, model_version_id):
         version = get_object_or_404(
@@ -346,6 +341,8 @@ class ModelVersionDetailView(ModelAPIView):
 
 
 class DatasetLinkedModelListView(ModelAPIView):
+    permission_resource = (Resource.DATASETS, Resource.MODEL_VERSIONS)
+
     @extend_schema(
         tags=["Datasets"],
         parameters=[

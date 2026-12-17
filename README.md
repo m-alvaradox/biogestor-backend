@@ -616,30 +616,24 @@ Authorization: Bearer <access_token>
 
 ```
 
-Lista los usuarios activos que pueden asignarse como investigador responsable de un dataset, ordenados por nombre y sin paginación. Requiere autenticación JWT y un rol con permiso sobre `users`: sin token responde 401 y con un rol sin permiso, 403. Los usuarios con `status = inactive` no aparecen y los métodos distintos de GET responden HTTP 405.
+Lista los usuarios activos que pueden asignarse como responsables de un dataset o modelo, ordenados por nombre y sin paginación. Requiere JWT y uno de los permisos `datasets.create`, `datasets.update`, `models.create` o `models.update`, o acceso de superusuario. La API devuelve 401 sin credenciales válidas y 403 si el rol carece de estos permisos.
 
-Respuesta (HTTP 200):
+Respuesta para roles delegados (HTTP 200):
 
 ```json
 [
   {
     "id": 2,
-    "name": "Dra. Ana Lima",
-    "email": "ana@example.com",
-    "role": "administrator",
-    "dept": "Acuicultura",
-    "status": "active"
+    "name": "Dra. Ana Lima"
   },
   {
     "id": 3,
-    "name": "Ing. Carlos Mora",
-    "email": "carlos@example.com",
-    "role": "administrator",
-    "dept": "Investigación",
-    "status": "active"
+    "name": "Ing. Carlos Mora"
   }
 ]
 ```
+
+El superusuario recibe también `email`, `role`, `dept` y `status`.
 
 Cada elemento incluye el correo (`email`), rol (`role`), departamento (`dept`) y estado (`status`) del usuario. En el catálogo y en el detalle de datasets, `owner` conserva su forma resumida (`id` y `name`). El `id` es el valor que recibe `owner` en `POST /api/v1/datasets/`.
 
