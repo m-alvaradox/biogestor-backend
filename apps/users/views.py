@@ -124,7 +124,7 @@ class UserListView(ProblemDetailsMixin, ListAPIView):
     def get(self, request):
         if self._uses_owner_selector():
             return super().get(request)
-        users = User.objects.select_related("account").order_by("name", "pk")
+        users = User.objects.select_related("account", "department").order_by("name", "pk")
         return Response(AdministrativeUserListSerializer({"items": users}).data)
 
     @extend_schema(
@@ -149,7 +149,7 @@ class AccountAdministrationView(ProblemDetailsMixin, GenericAPIView):
     parser_classes = [JSONParser]
     renderer_classes = [JSONRenderer]
     problem_resource = "User"
-    queryset = User.objects.select_related("account")
+    queryset = User.objects.select_related("account", "department")
 
 
 @extend_schema(tags=["Usuarios"])

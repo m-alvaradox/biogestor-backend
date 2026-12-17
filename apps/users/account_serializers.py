@@ -1,5 +1,6 @@
 from collections.abc import Mapping
 
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from apps.catalogs.models import CatalogEntry
@@ -9,6 +10,7 @@ from .serializers import UserListSerializer
 
 
 class AdministrativeUserSerializer(UserListSerializer):
+    dept = serializers.SerializerMethodField()
     username = serializers.CharField(source="account.username", read_only=True, allow_null=True)
     is_superuser = serializers.BooleanField(
         source="account.is_superuser", read_only=True, default=False
@@ -26,6 +28,12 @@ class AdministrativeUserSerializer(UserListSerializer):
             "department_id",
             "last_login",
         ]
+
+    @extend_schema_field(serializers.CharField)
+    def get_dept(self, profile):
+        if profile.department_id:
+            return profile.department.name
+        return profile.dept
 
 
 class AdministrativeUserListSerializer(serializers.Serializer):

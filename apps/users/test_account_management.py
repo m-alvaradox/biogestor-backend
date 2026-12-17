@@ -1,7 +1,8 @@
 """Account lifecycle management and compatibility with the owner selector."""
 
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
+from unittest.mock import patch
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -10,7 +11,7 @@ from django.db import connections
 from django.test import override_settings
 from django.urls import reverse
 from rest_framework.test import APIClient, APITestCase, APITransactionTestCase
-from rest_framework_simplejwt.tokens import AccessToken
+from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
 from apps.catalogs.models import CatalogEntry
 from apps.datasets.models import Dataset, DatasetVersion
@@ -184,6 +185,21 @@ class AccountManagementTests(APITestCase):
         profile.account.refresh_from_db()
         self.assertEqual(profile.account.email, "")
 
+    def test_administrative_directory_uses_current_department_names(self):
+        profile_id = self.register_member()
+        legacy = User.objects.create(name="Perfil histórico", role=self.role, dept="Texto anterior")
+        self.department.name = "Departamento actualizado"
+        self.department.save(update_fields=["name"])
+
+        listing = self.client.get(self.admin_list_url)
+        self.assertEqual(listing.status_code, 200)
+        entries = {item["id"]: item for item in listing.json()["items"]}
+        self.assertEqual(entries[profile_id]["dept"], self.department.name)
+        self.assertEqual(entries[legacy.pk]["dept"], legacy.dept)
+        detail = self.client.get(reverse("user-detail", args=[profile_id]))
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()["dept"], self.department.name)
+
     def test_rejects_invalid_role_department_password_and_privilege_flags(self):
         role = Role.objects.create(code="disabled-role", name="Archivado", is_active=False)
         other_category = CatalogEntry.objects.create(
@@ -356,6 +372,71 @@ class AccountManagementTests(APITestCase):
 
 @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"])
 class ConcurrentAccountManagementTests(APITransactionTestCase):
+    def test_password_reset_revokes_refresh_rotated_concurrently(self):
+        role = Role.objects.create(code="session-admin", name="Administración de sesiones")
+        administrator = AccountManagementTests.create_profile(
+            "session-root", role=role, superuser=True
+        )
+        member = AccountManagementTests.create_profile("session-member", role=role)
+        member.account.set_password(INITIAL_PASSWORD)
+        member.account.save(update_fields=["password"])
+        member_client = APIClient()
+        self.assertEqual(
+            AccountManagementTests.login(
+                member_client, "session-member", INITIAL_PASSWORD
+            ).status_code,
+            200,
+        )
+
+        rotating = Event()
+        release_rotation = Event()
+        resetting = Event()
+        reset_done = Event()
+        original_outstand = RefreshToken.outstand
+
+        def pause_rotation(token):
+            rotating.set()
+            if not release_rotation.wait(timeout=10):
+                raise TimeoutError("Refresh rotation did not resume")
+            return original_outstand(token)
+
+        def rotate():
+            try:
+                return member_client.post(reverse("auth-refresh")).status_code
+            finally:
+                connections.close_all()
+
+        def reset_password():
+            client = APIClient()
+            AccountManagementTests.authenticate(client, administrator)
+            resetting.set()
+            try:
+                return client.post(
+                    reverse("user-set-password", args=[member.pk]),
+                    {"password": NEW_PASSWORD},
+                    format="json",
+                ).status_code
+            finally:
+                reset_done.set()
+                connections.close_all()
+
+        with (
+            patch.object(RefreshToken, "outstand", pause_rotation),
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
+            rotation = executor.submit(rotate)
+            try:
+                self.assertTrue(rotating.wait(timeout=10))
+                reset = executor.submit(reset_password)
+                self.assertTrue(resetting.wait(timeout=10))
+                self.assertFalse(reset_done.wait(timeout=1))
+            finally:
+                release_rotation.set()
+            self.assertEqual(rotation.result(timeout=10), 200)
+            self.assertEqual(reset.result(timeout=10), 204)
+
+        self.assertEqual(member_client.post(reverse("auth-refresh")).status_code, 401)
+
     def test_two_concurrent_deactivations_leave_one_superuser_active(self):
         role = Role.objects.create(code="concurrent-admin", name="Administradores de prueba")
         administrators = [
