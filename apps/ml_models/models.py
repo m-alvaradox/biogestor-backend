@@ -5,6 +5,9 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator, RegexValidator
 from django.db import models
+from django.db.models.deletion import ProtectedError
+from django.db.models.signals import pre_delete
+from django.dispatch import receiver
 
 from apps.catalogs.models import CatalogEntry
 from apps.datasets.validators import (
@@ -131,6 +134,59 @@ class Model(models.Model):
             raise ValidationError(errors)
 
 
+class MetricDefinition(models.Model):
+    """A named metric shared by all versions of a model."""
+
+    class DataType(models.TextChoices):
+        INTEGER = "integer", "Integer"
+        DECIMAL = "decimal", "Decimal"
+        STRING = "string", "String"
+        BOOLEAN = "boolean", "Boolean"
+
+    class OptimizationDirection(models.TextChoices):
+        MAXIMIZE = "maximize", "Maximize"
+        MINIMIZE = "minimize", "Minimize"
+        NEUTRAL = "neutral", "Neutral"
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    model = models.ForeignKey(Model, on_delete=models.CASCADE, related_name="metric_definitions")
+    name = models.CharField(max_length=150, validators=[RegexValidator(SHORT_TEXT_PATTERN)])
+    key = models.CharField(max_length=100, validators=[RegexValidator(SHORT_TEXT_PATTERN)])
+    data_type = models.CharField(max_length=20, choices=DataType.choices)
+    unit = models.ForeignKey(
+        CatalogEntry,
+        on_delete=models.PROTECT,
+        related_name="metric_definitions",
+        limit_choices_to={"category": CatalogEntry.Category.METRIC_UNIT},
+        null=True,
+        blank=True,
+    )
+    is_required = models.BooleanField(default=False)
+    optimization_direction = models.CharField(
+        max_length=20, choices=OptimizationDirection.choices, null=True, blank=True
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["model", "key"], name="metric_definition_model_key"),
+            models.CheckConstraint(
+                condition=models.Q(data_type__in=["integer", "decimal", "string", "boolean"]),
+                name="metric_definition_type_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(optimization_direction__isnull=True)
+                | models.Q(optimization_direction__in=["maximize", "minimize", "neutral"]),
+                name="metric_definition_direction_valid",
+            ),
+        ]
+
+    def __str__(self):
+        return self.name
+
+
 class ModelVersion(models.Model):
     """Versioned model artifact and its recorded build and evaluation metadata."""
 
@@ -228,6 +284,23 @@ class ModelVersion(models.Model):
             validate_storage_uri(self.artifact_uri, self.version_number)
         except ValidationError as error:
             raise ValidationError({"artifact_uri": error.messages}) from error
+
+
+@receiver(pre_delete, sender=MetricDefinition)
+def protect_historical_metric_definition(sender, instance, using, **kwargs):
+    versions = (
+        ModelVersion.objects.using(using)
+        .alias(
+            metrics_shape=models.Func(
+                "metrics", function="jsonb_typeof", output_field=models.CharField()
+            )
+        )
+        .filter(model_id=instance.model_id, metrics_shape="object", metrics__has_key=instance.key)
+    )
+    if versions.exists():
+        raise ProtectedError(
+            "No se puede eliminar una definición con valores históricos.", [instance]
+        )
 
 
 class ModelVersionDatasetVersion(models.Model):

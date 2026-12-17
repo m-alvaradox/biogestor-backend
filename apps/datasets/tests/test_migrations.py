@@ -108,6 +108,8 @@ class Adp12UpgradeTests(TransactionTestCase):
         self.assertEqual(version.artifact_uri, ARTIFACT_URI)
         self.assertEqual(version.checksum, "c" * 64)
         self.assertEqual(version.metrics, {"accuracy": 0.83})
+        definition_model = current_apps.get_model("ml_models", "MetricDefinition")
+        self.assertFalse(definition_model.objects.filter(model_id=version.model_id).exists())
         self.assertCountEqual(
             version.dataset_usages.values_list("dataset_version_id", "usage_type"),
             [(SNAPSHOT_IDS[0], "training"), (SNAPSHOT_IDS[1], "validation")],
