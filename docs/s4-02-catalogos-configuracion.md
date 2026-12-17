@@ -22,7 +22,8 @@ cualquier otro perfil. S4-06 sustituye la matriz en código por los permisos gua
 
 - `PATCH` acepta `name`, `sort_order`, `is_active` y `parent_id`. La categoría no cambia.
 - Un nombre repetido en la misma categoría y padre devuelve 409.
-- Solo un subtipo admite `parent_id`, que debe ser un tipo de modelo activo. Un subtipo en
+- Solo los subtipos personalizados sin referencias pueden cambiar de padre. El nuevo padre
+  debe ser un tipo de modelo activo. Un subtipo inicial con UUID estable o un subtipo en
   uso conserva su tipo (409).
 - `DELETE` devuelve 409 si la etiqueta está referenciada por datasets, modelos, versiones
   o subtipos. La alternativa es desactivarla: deja de aparecer en los selectores y los
