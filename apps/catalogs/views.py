@@ -231,7 +231,8 @@ class CatalogEntryDetailView(CatalogViewMixin, GenericAPIView):
     @extend_schema(
         summary="Actualizar una etiqueta (solo administrador)",
         description=(
-            "Permite cambiar el nombre, el orden, el estado y, en subtipos sin uso, el tipo padre. "
+            "Permite cambiar el nombre, el orden, el estado y el tipo padre "
+            "de subtipos personalizados sin uso. "
             "Una etiqueta en uso se desactiva en lugar de eliminarse. Las etiquetas "
             "predeterminadas (estado Activo de datasets y Experimental de versiones) no se "
             "desactivan."
@@ -261,8 +262,13 @@ class CatalogEntryDetailView(CatalogViewMixin, GenericAPIView):
                     "y no puede desactivarse."
                 )
             parent_id = values.get("parent_id", entry.parent_id)
-            if parent_id != entry.parent_id and is_in_use(entry):
-                raise CatalogLabelInUse("No se puede cambiar el tipo de un subtipo en uso.")
+            if parent_id != entry.parent_id:
+                if entry.pk in SYSTEM_LABEL_IDS:
+                    raise CatalogLabelProtected(
+                        "No se puede cambiar el tipo de un subtipo inicial."
+                    )
+                if is_in_use(entry):
+                    raise CatalogLabelInUse("No se puede cambiar el tipo de un subtipo en uso.")
             name = values.get("name", entry.name)
             if name_taken(entry.pk, category, name, parent_id):
                 raise CatalogNameConflict()

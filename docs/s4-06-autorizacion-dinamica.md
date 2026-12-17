@@ -29,6 +29,9 @@ La matriz en código de S3-03 desaparece.
 | `GET /users/` (selector de responsables) | `datasets.create`, `datasets.update`, `models.create` o `models.update` |
 | `/roles/`, `/permissions/`, `/settings/organization/`, `PATCH/DELETE /catalogs/…/{id}/` | Superusuario |
 
+El selector de responsables devuelve `id` y `name` a los roles delegados. El superusuario
+recibe también `email`, `role`, `dept` y `status`.
+
 `GET`, `HEAD` y `OPTIONS` se comprueban como `view`; `POST`, `create`; `PUT` y `PATCH`,
 `update`; `DELETE`, `delete`.
 

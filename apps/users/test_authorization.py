@@ -167,7 +167,11 @@ class CatalogAndSelectorAccessTests(AuthorizationTestCase):
 
         self.assertEqual(self.client.get(url).status_code, 403)
         grant(self.role, "models.create")
-        self.assertEqual(self.client.get(url).status_code, 200)
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn({"id": self.profile.pk, "name": self.profile.name}, response.json())
+        for profile in response.json():
+            self.assertEqual(set(profile), {"id", "name"})
 
 
 class AdministratorOnlyResourceTests(AuthorizationTestCase):

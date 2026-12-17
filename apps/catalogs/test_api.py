@@ -145,6 +145,20 @@ class CatalogAdministrationApiTests(APITestCase):
         response = self.client.patch(detail_url(archived), {"is_active": False}, format="json")
         self.assertEqual(response.status_code, 200)
 
+    def test_initial_subtype_without_references_keeps_its_parent(self):
+        subtype = CatalogEntry.objects.get(pk=model_subtype_id(STATISTICAL, "regression"))
+        subtype.name = "Regresión inicial renombrada"
+        subtype.save(update_fields=["name"])
+        self.assertFalse(Model.objects.filter(subtype_entry=subtype).exists())
+
+        response = self.client.patch(
+            detail_url(subtype), {"parent_id": str(COMPUTATIONAL)}, format="json"
+        )
+
+        self.assertEqual(response.status_code, 409, response.content.decode())
+        subtype.refresh_from_db()
+        self.assertEqual(subtype.parent_id, STATISTICAL)
+
     def test_moves_an_unused_subtype_to_another_active_type(self):
         subtype = CatalogEntry.objects.create(
             category="model_subtype", name="Bayesiano", parent_id=STATISTICAL

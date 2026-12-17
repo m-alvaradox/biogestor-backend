@@ -18,7 +18,12 @@ from apps.core.schema import problem_responses
 
 from .models import Permission, Role, User
 from .permissions import DEFAULT_DENIED_MESSAGE, IsAdministrator, Operation, Resource, can_any
-from .serializers import PermissionSerializer, RoleSerializer, UserListSerializer
+from .serializers import (
+    PermissionSerializer,
+    RoleSerializer,
+    UserListSerializer,
+    UserSummarySerializer,
+)
 
 # Forms that pick a responsible user: registering or editing datasets and models.
 OWNER_SELECTOR_GRANTS = (
@@ -43,7 +48,8 @@ class CanSelectOwners(BasePermission):
         tags=["Usuarios"],
         summary="Listar perfiles activos (selector de responsables)",
         description=(
-            "Requiere el superusuario o un rol que pueda crear o editar datasets o modelos."
+            "Requiere el superusuario o un rol que pueda crear o editar datasets o modelos. "
+            "Los roles delegados reciben el ID y el nombre de cada perfil."
         ),
     )
 )
@@ -52,6 +58,11 @@ class UserListView(ListAPIView):
     serializer_class = UserListSerializer
     pagination_class = None
     permission_classes = [IsAuthenticated, CanSelectOwners]
+
+    def get_serializer_class(self):
+        if getattr(self.request.user, "is_superuser", False):
+            return UserListSerializer
+        return UserSummarySerializer
 
 
 ROLE_EXAMPLE = OpenApiExample(

@@ -19,7 +19,9 @@ class UserListEndpointTests(AuthenticatedAPITestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.other_users(response), [])
 
-    def test_returns_user_fields(self):
+    def test_returns_full_user_fields_to_superuser(self):
+        self.account.is_superuser = True
+        self.account.save(update_fields=["is_superuser"])
         user = User.objects.create(
             name="Dra. Ana Lima",
             email="ana@example.com",
