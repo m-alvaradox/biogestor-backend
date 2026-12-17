@@ -58,10 +58,10 @@ class PermissionMatrixTests(SimpleTestCase):
                 with self.subTest(resource=resource, operation=operation):
                     self.assertTrue(role_can(User.UserRole.ADMINISTRATOR, resource, operation))
 
-    def test_catalogs_allow_only_read_and_create_for_administrators(self):
+    def test_catalogs_allow_only_read_and_quick_creation_for_administrators(self):
         self.assertEqual(
             PERMISSION_MATRIX[User.UserRole.ADMINISTRATOR][Resource.CATALOGS],
-            {Operation.VIEW, Operation.CREATE},
+            {Operation.VIEW, Operation.CREATE_INLINE},
         )
 
     def test_denies_unknown_role_resource_and_operation(self):
