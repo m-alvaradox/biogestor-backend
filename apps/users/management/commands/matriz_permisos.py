@@ -10,7 +10,6 @@ creada desde las migraciones y la elimina al terminar: no toca la base de desarr
 import logging
 from datetime import timedelta
 from pathlib import Path
-from unittest import mock
 from uuid import uuid4
 
 from django.conf import settings
@@ -25,14 +24,12 @@ from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken
 
 from apps.datasets.models import Dataset, DatasetVersion
-from apps.users import permissions
-from apps.users.models import Role, User
-from apps.users.permissions import Operation, Resource
+from apps.users.models import Permission, Role, User
 
 API = "/api/v1"
 BUCKET = "biogestor-matriz"
-ROL_SIN_PERMISOS = "researcher"  # No tiene entrada en la matriz.
-ROL_SOLO_LECTURA = "reader"  # Se agrega a la matriz solo durante la ejecución.
+ROL_SIN_PERMISOS = "researcher"  # Rol sin permisos asignados.
+ROL_SOLO_LECTURA = "reader"  # Solo datasets.view, asignado durante la ejecución.
 CHECKSUM = "a" * 64
 ARCHIVO = "matriz_pruebas_permisos.md"
 COLUMNAS = ["ID", "Rol", "Petición", "Esperado", "Obtenido", "Resultado"]
@@ -96,7 +93,6 @@ class Command(BaseCommand):
                     cursor.execute(sql.SQL("DROP DATABASE {}").format(identificador))
 
     def ejecutar_sin_dejar_datos(self):
-        solo_lectura = {ROL_SOLO_LECTURA: {Resource.DATASETS: frozenset({Operation.VIEW})}}
         request_logger = logging.getLogger("django.request")
         nivel_anterior = request_logger.level
         request_logger.setLevel(logging.ERROR)  # Evita los avisos "Forbidden: ..." por caso.
@@ -108,7 +104,6 @@ class Command(BaseCommand):
                     ALLOWED_HOSTS=[*settings.ALLOWED_HOSTS, "testserver"],
                     DATASET_VERSION_ALLOWED_S3_BUCKETS=[BUCKET],
                 ),
-                mock.patch.dict(permissions.PERMISSION_MATRIX, solo_lectura),
             ):
                 resultados = self.ejecutar_casos()
                 transaction.set_rollback(True)
@@ -138,6 +133,11 @@ class Command(BaseCommand):
                 code=code,
                 defaults={"name": f"Matriz: {code} ({uuid4().hex})"},
             )
+        # Los permisos se leen de la base en cada petición; el rollback final lo deshace.
+        Role.objects.get(code=ROL_SOLO_LECTURA).permissions.set(
+            [Permission.objects.get(code="datasets.view")]
+        )
+        Role.objects.get(code=ROL_SIN_PERMISOS).permissions.clear()
         admin = self.crear_perfil("matriz-admin")
         sin_permisos = self.crear_perfil("matriz-sin-permisos", role=ROL_SIN_PERMISOS)
         lector = self.crear_perfil("matriz-lector", role=ROL_SOLO_LECTURA)

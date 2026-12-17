@@ -21,7 +21,13 @@ from apps.core.problems import ProblemDetailsMixin
 from apps.core.schema import problem_responses
 from apps.ml_models.catalog_defaults import LEGACY_MODEL_TYPE_IDS
 from apps.users.authentication import get_profile
-from apps.users.permissions import HasRolePermission, IsAdministrator, Operation, Resource
+from apps.users.permissions import (
+    HasActiveProfile,
+    HasRolePermission,
+    IsAdministrator,
+    Operation,
+    Resource,
+)
 
 from .models import CatalogEntry, OrganizationSettings
 from .protection import DEFAULT_LABEL_IDS, SYSTEM_LABEL_IDS
@@ -107,10 +113,16 @@ class CatalogViewMixin(ProblemDetailsMixin):
 
 @extend_schema(tags=["Catálogos"], parameters=[CATEGORY_PARAMETER])
 class CatalogEntryListView(CatalogViewMixin, GenericAPIView):
-    permission_classes = [IsAuthenticated, HasRolePermission]
+    def get_permissions(self):
+        # Selectors in authorized components read the catalogs; quick creation needs
+        # catalogs.create_inline.
+        if self.request.method == "POST":
+            return [IsAuthenticated(), HasRolePermission()]
+        return [IsAuthenticated(), HasActiveProfile()]
 
     @extend_schema(
         summary="Consultar las etiquetas de una categoría",
+        description="Disponible para cualquier perfil activo (selectores de los formularios).",
         operation_id="catalogs_list",
         parameters=[
             OpenApiParameter("include_inactive", bool),
@@ -200,7 +212,7 @@ class CatalogEntryDetailView(CatalogViewMixin, GenericAPIView):
     def get_permissions(self):
         if self.request.method in {"PATCH", "DELETE"}:
             return [IsAuthenticated(), IsAdministrator()]
-        return [IsAuthenticated(), HasRolePermission()]
+        return [IsAuthenticated(), HasActiveProfile()]
 
     def get_entry(self, category, pk, *, lock=False):
         check_category(category)

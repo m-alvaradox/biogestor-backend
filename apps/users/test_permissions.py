@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from rest_framework.generics import GenericAPIView
 from rest_framework.test import APIRequestFactory, APITestCase, force_authenticate
@@ -15,23 +15,21 @@ from rest_framework_simplejwt.tokens import AccessToken
 from apps.datasets.models import Dataset, DatasetVersion
 from apps.datasets.views import DatasetListView
 
-from . import permissions
-from .models import Role, User
+from .models import Permission, Role, User
 from .permissions import (
-    ALL_OPERATIONS,
     INACTIVE_PROFILE_MESSAGE,
     METHOD_OPERATIONS,
-    PERMISSION_MATRIX,
     HasRolePermission,
     Operation,
     Resource,
-    role_can,
+    can,
 )
+from .testing import ensure_administrator_role
 
 FORBIDDEN = "No tienes permiso para realizar esta acción."
 VERSION_FORBIDDEN = "El registro requiere un perfil de administrador activo."
 ALLOWED_BUCKET = "biogestor-pruebas"
-# A role that exists in no matrix entry: stands for any future role not yet granted.
+# A role without grants: stands for any future role not yet configured.
 RESEARCHER = "researcher"
 MISSING_PK = 999999
 
@@ -40,35 +38,33 @@ def create_profile(username, role=User.UserRole.ADMINISTRATOR, **fields):
     """Create a Django account and its linked platform user with the given role."""
     email = f"{username}@example.com"
     account = get_user_model().objects.create_user(username=username, email=email)
+    ensure_administrator_role()
     Role.objects.get_or_create(code=role, defaults={"name": role.title()})
     return User.objects.create(name=username, email=email, role_id=role, account=account, **fields)
 
 
-class PermissionMatrixTests(SimpleTestCase):
-    def test_every_defined_role_has_an_entry(self):
-        self.assertEqual(set(PERMISSION_MATRIX), set(User.UserRole.values))
+class SeededGrantTests(TestCase):
+    """The seeded administrator role keeps the operations it had before S4-06."""
 
-    def test_administrator_has_every_operation_on_every_resource(self):
-        for resource in [
-            Resource.DATASETS,
-            Resource.DATASET_VERSIONS,
-            Resource.USERS,
-        ]:
-            for operation in ALL_OPERATIONS:
+    def test_administrator_role_grants_its_seeded_operations(self):
+        account = create_profile("admin").account
+        for resource in (Resource.DATASETS, Resource.DATASET_VERSIONS, Resource.MODELS):
+            for operation in ("view", "create", "update", "delete"):
                 with self.subTest(resource=resource, operation=operation):
-                    self.assertTrue(role_can(User.UserRole.ADMINISTRATOR, resource, operation))
+                    self.assertTrue(can(account, resource, operation))
+        self.assertTrue(can(account, Resource.CATALOGS, Operation.CREATE_INLINE))
+        self.assertFalse(can(account, Resource.MODEL_VERSIONS, Operation.UPDATE))
+        self.assertFalse(can(account, Resource.EXPERIMENTS, Operation.INGEST))
 
-    def test_catalogs_allow_only_read_and_quick_creation_for_administrators(self):
-        self.assertEqual(
-            PERMISSION_MATRIX[User.UserRole.ADMINISTRATOR][Resource.CATALOGS],
-            {Operation.VIEW, Operation.CREATE_INLINE},
-        )
+    def test_denies_ungranted_role_and_unknown_operation(self):
+        researcher = create_profile("investigador", role=RESEARCHER).account
+        admin = create_profile("admin").account
 
-    def test_denies_unknown_role_resource_and_operation(self):
-        self.assertFalse(role_can(RESEARCHER, Resource.DATASETS, Operation.VIEW))
-        self.assertFalse(role_can(User.UserRole.ADMINISTRATOR, "models", Operation.VIEW))
-        self.assertFalse(role_can(User.UserRole.ADMINISTRATOR, Resource.DATASETS, "export"))
+        self.assertFalse(can(researcher, Resource.DATASETS, Operation.VIEW))
+        self.assertFalse(can(admin, Resource.DATASETS, "export"))
 
+
+class PermissionClassTests(SimpleTestCase):
     def test_http_methods_map_to_operations(self):
         self.assertEqual(
             METHOD_OPERATIONS,
@@ -245,13 +241,9 @@ class PermissionPerOperationTests(PermissionAPITestCase):
 
     def setUp(self):
         super().setUp()
-        patcher = mock.patch.dict(
-            permissions.PERMISSION_MATRIX,
-            {RESEARCHER: {Resource.DATASETS: frozenset({Operation.VIEW})}},
-        )
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        self.use_token(create_profile("investigador", role=RESEARCHER))
+        profile = create_profile("investigador", role=RESEARCHER)
+        profile.role.permissions.add(Permission.objects.get(code="datasets.view"))
+        self.use_token(profile)
 
     def test_allows_only_the_granted_operation(self):
         expected = {
