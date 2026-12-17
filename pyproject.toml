@@ -13,6 +13,9 @@ quote-style = "double"
 branch = true
 source = [
     "apps.catalogs.models",
+    "apps.catalogs.protection",
+    "apps.catalogs.serializers",
+    "apps.catalogs.views",
     "apps.core.views",
     "apps.core.models",
     "apps.core.pagination",
