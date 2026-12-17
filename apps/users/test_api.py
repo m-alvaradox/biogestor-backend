@@ -72,10 +72,10 @@ class UserListEndpointTests(AuthenticatedAPITestCase):
             ["Ana Lima", "Luis Vera", "Marta Ruiz"],
         )
 
-    def test_rejects_write_methods(self):
+    def test_rejects_unsupported_write_methods(self):
         user = User.objects.create(name="Ana Lima", email="ana@example.com")
 
-        for method in ["post", "put", "patch", "delete"]:
+        for method in ["put", "patch", "delete"]:
             with self.subTest(method=method):
                 response = getattr(self.client, method)(self.url, {"name": "Otro"})
 

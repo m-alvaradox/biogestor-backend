@@ -198,6 +198,7 @@ class ConfigurableRoleMigrationTests(TransactionTestCase):
         self.assertFalse(legacy_role.is_active)
         self.assertFalse(legacy_role.permissions.exists())
 
+        self.migrate(latest_targets)
         for account_id, expected_status in (
             (administrator.account_id, 200),
             (superuser.account_id, 200),

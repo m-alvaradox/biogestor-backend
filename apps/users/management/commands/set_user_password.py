@@ -57,7 +57,7 @@ class Command(BaseCommand):
                 )
             account.username = username
 
-        account.email = profile.email
+        account.email = profile.email or ""
 
         try:
             account.full_clean(exclude=["password"])

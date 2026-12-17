@@ -163,6 +163,7 @@ SPECTACULAR_SETTINGS = {
     "ENUM_NAME_OVERRIDES": {
         "DatasetTypeEnum": "apps.datasets.models.Dataset.DatasetType",
         "DatasetStatusEnum": "apps.datasets.models.Dataset.Status",
+        "UserStatusEnum": "apps.users.models.User.UserStatus",
         "LegacyModelTypeEnum": "apps.ml_models.models.ModelType",
         "ModelVersionStatusEnum": "apps.ml_models.models.ModelVersionStatus",
     },
@@ -170,6 +171,19 @@ SPECTACULAR_SETTINGS = {
         "drf_spectacular.hooks.postprocess_schema_enums",
         "apps.core.schema.document_health_endpoints",
     ],
+}
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {"account_audit": {"class": "logging.StreamHandler"}},
+    "loggers": {
+        "apps.users.account_management": {
+            "handlers": ["account_audit"],
+            "level": "INFO",
+            "propagate": False,
+        },
+    },
 }
 
 # Autenticación JWT (S2-06 / S2-07).
