@@ -19,12 +19,19 @@ class UserModelTests(TestCase):
         self.assertEqual(saved.status, User.UserStatus.ACTIVE)
         self.assertEqual(str(saved), "Ana Lima <ana@example.com>")
 
-    def test_name_and_email_are_required(self):
+    def test_name_is_required(self):
         with self.assertRaises(ValidationError) as error:
-            User(name="", email="").full_clean()
+            User(name="").full_clean()
 
         self.assertIn("name", error.exception.message_dict)
-        self.assertIn("email", error.exception.message_dict)
+
+    def test_email_can_be_omitted_on_multiple_profiles(self):
+        users = [User(name="Ana Lima"), User(name="Carlos Mora")]
+        for user in users:
+            user.full_clean()
+            user.save()
+            user.refresh_from_db()
+            self.assertIsNone(user.email)
 
     def test_only_defined_roles_are_valid(self):
         user = User(name="Carlos", email="carlos@example.com", role_id="data_scientist")

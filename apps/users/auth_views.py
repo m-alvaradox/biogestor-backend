@@ -4,6 +4,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import update_last_login
 from django.core.exceptions import ObjectDoesNotExist
+from django.db import transaction
 from django.middleware.csrf import get_token
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -15,6 +16,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.serializers import TokenRefreshSerializer
+from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from apps.core.schema import DetailErrorSerializer
@@ -102,6 +104,7 @@ class LoginView(PublicAuthView):
             429: DetailErrorSerializer,
         },
     )
+    @transaction.atomic
     def post(self, request):
         enforce_csrf(request)
         serializer = LoginSerializer(data=request.data)
@@ -111,7 +114,12 @@ class LoginView(PublicAuthView):
         password = serializer.validated_data["password"]
 
         try:
-            profile = User.objects.select_related("account").get(account__username__iexact=username)
+            # Account administration locks the same row before revoking sessions.
+            profile = (
+                User.objects.select_related("account")
+                .select_for_update(of=("account",))
+                .get(account__username__iexact=username)
+            )
         except (User.DoesNotExist, User.MultipleObjectsReturned):
             profile = None
 
@@ -168,7 +176,14 @@ class RefreshView(PublicAuthView):
 
         serializer = TokenRefreshSerializer(data={"refresh": refresh})
         try:
-            serializer.is_valid(raise_exception=True)
+            with transaction.atomic():
+                token = RefreshToken(refresh)
+                account_id = token.payload.get(api_settings.USER_ID_CLAIM)
+                get_user_model().objects.select_for_update().get(
+                    **{api_settings.USER_ID_FIELD: account_id}
+                )
+                # Recheck the blacklist and account state after acquiring the lock.
+                serializer.is_valid(raise_exception=True)
         except (TokenError, ObjectDoesNotExist):
             # Expired, malformed or blacklisted token, or the account was deleted.
             response = Response({"detail": INVALID_SESSION}, status=status.HTTP_401_UNAUTHORIZED)

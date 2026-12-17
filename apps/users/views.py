@@ -3,10 +3,12 @@ from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import (
     OpenApiExample,
     OpenApiParameter,
+    PolymorphicProxySerializer,
     extend_schema,
     extend_schema_view,
     inline_serializer,
 )
+from rest_framework import serializers, status
 from rest_framework.generics import GenericAPIView, ListAPIView
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import BasePermission, IsAuthenticated
@@ -14,8 +16,21 @@ from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 
 from apps.core.problems import ProblemDetailsMixin
-from apps.core.schema import problem_responses
+from apps.core.schema import DetailErrorSerializer, problem_responses
 
+from .account_management import (
+    create_account,
+    set_account_active,
+    set_account_password,
+    update_account,
+)
+from .account_serializers import (
+    AccountCreateSerializer,
+    AccountPasswordSerializer,
+    AccountUpdateSerializer,
+    AdministrativeUserListSerializer,
+    AdministrativeUserSerializer,
+)
 from .models import Permission, Role, User
 from .permissions import DEFAULT_DENIED_MESSAGE, IsAdministrator, Operation, Resource, can_any
 from .serializers import (
@@ -43,26 +58,166 @@ class CanSelectOwners(BasePermission):
         return can_any(request.user, OWNER_SELECTOR_GRANTS)
 
 
-@extend_schema_view(
-    get=extend_schema(
-        tags=["Usuarios"],
-        summary="Listar perfiles activos (selector de responsables)",
-        description=(
-            "Requiere el superusuario o un rol que pueda crear o editar datasets o modelos. "
-            "Los roles delegados reciben el ID y el nombre de cada perfil."
-        ),
-    )
-)
-class UserListView(ListAPIView):
-    queryset = User.objects.filter(status=User.UserStatus.ACTIVE).order_by("name")
+class UserListView(ProblemDetailsMixin, ListAPIView):
     serializer_class = UserListSerializer
     pagination_class = None
-    permission_classes = [IsAuthenticated, CanSelectOwners]
+    problem_resource = "User"
+
+    def _uses_owner_selector(self):
+        return self.request.method != "POST" and self.request.query_params.get("scope") != "admin"
+
+    def get_permissions(self):
+        permission = CanSelectOwners if self._uses_owner_selector() else IsAdministrator
+        return [IsAuthenticated(), permission()]
+
+    def handle_exception(self, error):
+        if self._uses_owner_selector():
+            return ListAPIView.handle_exception(self, error)
+        return super().handle_exception(error)
+
+    def get_queryset(self):
+        return User.objects.filter(status=User.UserStatus.ACTIVE).order_by("name")
 
     def get_serializer_class(self):
         if getattr(self.request.user, "is_superuser", False):
             return UserListSerializer
         return UserSummarySerializer
+
+    @extend_schema(
+        tags=["Usuarios"],
+        summary="Listar perfiles o consultar el directorio administrativo",
+        description=(
+            "El selector devuelve un arreglo de perfiles activos. Los roles delegados "
+            "necesitan permiso de creación o edición de datasets o modelos y reciben "
+            "solo ID y nombre. Con scope=admin, el superusuario recibe un objeto con "
+            "items y puede consultar también perfiles inactivos."
+        ),
+        parameters=[OpenApiParameter("scope", str, enum=["admin"], required=False)],
+        responses={
+            200: PolymorphicProxySerializer(
+                component_name="UserDirectory",
+                serializers=[
+                    inline_serializer(
+                        "OwnerSelectorItem",
+                        fields={
+                            "id": serializers.IntegerField(),
+                            "name": serializers.CharField(),
+                            "email": serializers.EmailField(allow_null=True, required=False),
+                            "role": serializers.CharField(required=False),
+                            "dept": serializers.CharField(allow_blank=True, required=False),
+                            "status": serializers.ChoiceField(
+                                choices=User.UserStatus.choices, required=False
+                            ),
+                        },
+                        many=True,
+                    ),
+                    AdministrativeUserListSerializer(),
+                ],
+                resource_type_field_name=None,
+                many=False,
+            ),
+            (401, "application/json"): DetailErrorSerializer,
+            (403, "application/json"): DetailErrorSerializer,
+            **problem_responses(401, 403),
+        },
+    )
+    def get(self, request):
+        if self._uses_owner_selector():
+            return super().get(request)
+        users = User.objects.select_related("account", "department").order_by("name", "pk")
+        return Response(AdministrativeUserListSerializer({"items": users}).data)
+
+    @extend_schema(
+        tags=["Usuarios"],
+        summary="Crear una cuenta (solo superusuario)",
+        request=AccountCreateSerializer,
+        responses={
+            201: AdministrativeUserSerializer,
+            **problem_responses(401, 403, 422),
+        },
+    )
+    def post(self, request):
+        serializer = AccountCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        profile = create_account(request.user, serializer.validated_data)
+        return Response(AdministrativeUserSerializer(profile).data, status=status.HTTP_201_CREATED)
+
+
+class AccountAdministrationView(ProblemDetailsMixin, GenericAPIView):
+    serializer_class = AdministrativeUserSerializer
+    permission_classes = [IsAuthenticated, IsAdministrator]
+    parser_classes = [JSONParser]
+    renderer_classes = [JSONRenderer]
+    problem_resource = "User"
+    queryset = User.objects.select_related("account", "department")
+
+
+@extend_schema(tags=["Usuarios"])
+class UserDetailView(AccountAdministrationView):
+    @extend_schema(
+        summary="Consultar una cuenta (solo superusuario)",
+        responses={200: AdministrativeUserSerializer, **problem_responses(401, 403, 404)},
+    )
+    def get(self, request, pk):
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @extend_schema(
+        summary="Editar una cuenta (solo superusuario)",
+        request=AccountUpdateSerializer,
+        responses={
+            200: AdministrativeUserSerializer,
+            **problem_responses(401, 403, 404, 422),
+        },
+    )
+    def patch(self, request, pk):
+        serializer = AccountUpdateSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        profile = update_account(request.user, pk, serializer.validated_data)
+        return Response(self.get_serializer(profile).data)
+
+
+class UserStateView(AccountAdministrationView):
+    def post(self, request, pk):
+        profile = set_account_active(request.user, pk, self.active)
+        return Response(self.get_serializer(profile).data)
+
+
+@extend_schema_view(
+    post=extend_schema(
+        tags=["Usuarios"],
+        summary="Activar una cuenta (solo superusuario)",
+        request=None,
+        responses={200: AdministrativeUserSerializer, **problem_responses(401, 403, 404)},
+    )
+)
+class UserActivateView(UserStateView):
+    active = True
+
+
+@extend_schema_view(
+    post=extend_schema(
+        tags=["Usuarios"],
+        summary="Desactivar una cuenta (solo superusuario)",
+        request=None,
+        responses={200: AdministrativeUserSerializer, **problem_responses(401, 403, 404, 409)},
+    )
+)
+class UserDeactivateView(UserStateView):
+    active = False
+
+
+@extend_schema(tags=["Usuarios"])
+class UserSetPasswordView(AccountAdministrationView):
+    @extend_schema(
+        summary="Establecer contraseña (solo superusuario)",
+        request=AccountPasswordSerializer,
+        responses={204: None, **problem_responses(401, 403, 404, 409, 422)},
+    )
+    def post(self, request, pk):
+        serializer = AccountPasswordSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        set_account_password(request.user, pk, serializer.validated_data["password"])
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 ROLE_EXAMPLE = OpenApiExample(

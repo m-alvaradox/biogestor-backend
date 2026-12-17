@@ -70,7 +70,7 @@ class User(models.Model):
         INACTIVE = "inactive", "Inactive"
 
     name = models.CharField(max_length=150)
-    email = models.EmailField(unique=True)
+    email = models.EmailField(unique=True, null=True, blank=True)
     role = models.ForeignKey(
         Role,
         on_delete=models.PROTECT,
@@ -78,7 +78,16 @@ class User(models.Model):
         default=UserRole.ADMINISTRATOR,
         related_name="profiles",
     )
+    # Compatibility label kept for profiles created before catalog departments.
     dept = models.CharField(max_length=100, blank=True)
+    department = models.ForeignKey(
+        "catalogs.CatalogEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        limit_choices_to={"category": "department"},
+        related_name="user_profiles",
+    )
     status = models.CharField(max_length=20, choices=UserStatus.choices, default=UserStatus.ACTIVE)
     account = models.OneToOneField(
         settings.AUTH_USER_MODEL,
@@ -97,4 +106,4 @@ class User(models.Model):
         return self.status == self.UserStatus.ACTIVE
 
     def __str__(self):
-        return f"{self.name} <{self.email}>"
+        return f"{self.name} <{self.email}>" if self.email else self.name
