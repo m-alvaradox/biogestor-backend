@@ -15,6 +15,8 @@ from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 
+from apps.audit.models import AuditAction
+from apps.audit.service import record_event
 from apps.core.problems import ProblemDetailsMixin
 from apps.core.schema import DetailErrorSerializer, problem_responses
 
@@ -31,6 +33,7 @@ from .account_serializers import (
     AdministrativeUserListSerializer,
     AdministrativeUserSerializer,
 )
+from .authentication import get_profile
 from .models import Permission, Role, User
 from .permissions import DEFAULT_DENIED_MESSAGE, IsAdministrator, Operation, Resource, can_any
 from .serializers import (
@@ -281,6 +284,7 @@ class RoleListView(AdministrationView):
         serializer.is_valid(raise_exception=True)
         with transaction.atomic():
             role = serializer.save()
+            record_event(actor=get_profile(request.user), action=AuditAction.CREATED, resource=role)
         return Response(RoleSerializer(role).data, status=201)
 
 
@@ -321,4 +325,5 @@ class RoleDetailView(AdministrationView):
             serializer = RoleSerializer(role, data=request.data, partial=True)
             serializer.is_valid(raise_exception=True)
             role = serializer.save()
+            record_event(actor=get_profile(request.user), action=AuditAction.UPDATED, resource=role)
         return Response(RoleSerializer(role).data)
