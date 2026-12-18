@@ -13,6 +13,7 @@ from django.urls import reverse
 from rest_framework.test import APIClient, APITestCase, APITransactionTestCase
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
+from apps.audit.models import AuditLog, AuditResource
 from apps.catalogs.models import CatalogEntry
 from apps.datasets.models import Dataset, DatasetVersion
 
@@ -359,6 +360,14 @@ class AccountManagementTests(APITestCase):
         self.assertEqual(edit.status_code, 200, edit.content.decode())
         self.assertEqual(password_change.status_code, 204, password_change.content.decode())
         self.assertEqual(deactivation.status_code, 200, deactivation.content.decode())
+        self.assertCountEqual(
+            AuditLog.objects.filter(
+                actor=self.administrator,
+                resource_type=AuditResource.ACCOUNT,
+                resource_id=str(profile_id),
+            ).values_list("action", flat=True),
+            ["created", "updated", "password_set", "deactivated"],
+        )
         self.assertEqual(len(audit.records), 4)
         log = "\n".join(audit.output)
         for action in ("created", "updated", "password_set", "deactivated"):

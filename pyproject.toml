@@ -12,6 +12,8 @@ quote-style = "double"
 [tool.coverage.run]
 branch = true
 source = [
+    "apps.audit.models",
+    "apps.audit.service",
     "apps.catalogs.models",
     "apps.catalogs.protection",
     "apps.catalogs.serializers",

@@ -17,9 +17,10 @@ from rest_framework.exceptions import (
 )
 from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 
+from apps.audit.service import record_event
 from apps.catalogs.models import CatalogEntry
 
-from .authentication import user_can_authenticate
+from .authentication import get_profile, user_can_authenticate
 from .models import Role, User
 from .permissions import ADMINISTRATOR_ONLY_MESSAGE, INACTIVE_PROFILE_MESSAGE
 
@@ -45,6 +46,7 @@ def _lock_account_management(actor):
 
 
 def _audit(actor, profile, action):
+    record_event(actor=get_profile(actor), action=action, resource=profile)
     transaction.on_commit(
         partial(
             logger.info,
