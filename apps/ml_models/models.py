@@ -186,6 +186,18 @@ class MetricDefinition(models.Model):
     def __str__(self):
         return self.name
 
+    def has_legacy_values(self, *, using=None):
+        return (
+            ModelVersion.objects.using(using)
+            .alias(
+                metrics_shape=models.Func(
+                    "metrics", function="jsonb_typeof", output_field=models.CharField()
+                )
+            )
+            .filter(model_id=self.model_id, metrics_shape="object", metrics__has_key=self.key)
+            .exists()
+        )
+
 
 class ModelVersion(models.Model):
     """Versioned model artifact and its recorded build and evaluation metadata."""
@@ -288,16 +300,7 @@ class ModelVersion(models.Model):
 
 @receiver(pre_delete, sender=MetricDefinition)
 def protect_historical_metric_definition(sender, instance, using, **kwargs):
-    versions = (
-        ModelVersion.objects.using(using)
-        .alias(
-            metrics_shape=models.Func(
-                "metrics", function="jsonb_typeof", output_field=models.CharField()
-            )
-        )
-        .filter(model_id=instance.model_id, metrics_shape="object", metrics__has_key=instance.key)
-    )
-    if versions.exists():
+    if instance.has_legacy_values(using=using):
         raise ProtectedError(
             "No se puede eliminar una definición con valores históricos.", [instance]
         )
