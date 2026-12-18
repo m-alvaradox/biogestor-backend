@@ -7,9 +7,11 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase, override_settings
 
+from apps.experiments.models import Experiment
+from apps.ml_models.models import MetricDefinition
 from apps.users.models import User
 
-from ..management.commands.seed_data import DATASETS, USERS
+from ..management.commands.seed_data import DATASETS, EXPERIMENTS, USERS
 from ..models import Dataset
 
 
@@ -46,6 +48,57 @@ class SeedDataTests(TestCase):
         self.assertEqual(model.type_entry.category, "model_type")
         self.assertEqual(model.type_entry.name, "Computacional")
         self.assertEqual(model.subtype_entry.name, "Clasificación")
+
+    def test_seeds_experiments_with_exact_references_and_typed_results(self):
+        run_seed()
+
+        self.assertEqual(Experiment.objects.count(), len(EXPERIMENTS))
+        for data in EXPERIMENTS:
+            with self.subTest(external_id=data["external_id"]):
+                experiment = Experiment.objects.get(external_id=data["external_id"])
+                usage = experiment.dataset_usages.get()
+                self.assertEqual(experiment.submitted_by.email, data["submitted_by"])
+                self.assertEqual(experiment.model_version.model.slug, data["model_slug"])
+                self.assertEqual(experiment.model_version.version_number, data["model_version"])
+                self.assertEqual(experiment.executed_at, data["executed_at"])
+                self.assertEqual(
+                    experiment.duration_seconds,
+                    (data["finished_at"] - data["executed_at"]).total_seconds(),
+                )
+                self.assertEqual(experiment.status, data["status"])
+                self.assertEqual(usage.usage, "test")
+                self.assertEqual(usage.dataset_version.dataset.s3_uri, data["dataset"])
+                self.assertEqual(usage.dataset_version.version_number, data["dataset_version"])
+                self.assertEqual(
+                    dict(experiment.metric_values.values_list("metric_definition__key", "value")),
+                    data["metrics"],
+                )
+
+    def test_second_run_does_not_replace_a_seed_experiment_result(self):
+        run_seed()
+        experiment = Experiment.objects.get(external_id="seed-aquavoice-20250310")
+        result = experiment.metric_values.get(metric_definition__key="accuracy")
+        result.value = 0.75
+        result.save(update_fields=["value"])
+
+        run_seed()
+
+        result.refresh_from_db()
+        self.assertEqual(result.value, 0.75)
+
+    def test_refuses_incompatible_metric_definition_without_overwriting_it(self):
+        run_seed()
+        Experiment.objects.all().delete()
+        definition = MetricDefinition.objects.get(model__slug="aquavoice", key="accuracy")
+        definition.data_type = MetricDefinition.DataType.STRING
+        definition.save(update_fields=["data_type"])
+
+        with self.assertRaisesMessage(CommandError, "Tipo incompatible para la métrica ficticia"):
+            run_seed()
+
+        definition.refresh_from_db()
+        self.assertEqual(definition.data_type, MetricDefinition.DataType.STRING)
+        self.assertFalse(Experiment.objects.exists())
 
     def test_creates_datasets_with_historical_metadata(self):
         run_seed()

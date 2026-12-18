@@ -21,6 +21,7 @@ source = [
     "apps.core.pagination",
     "apps.core.problems",
     "apps.datasets.models",
+    "apps.datasets.management.commands.seed_data",
     "apps.datasets.pagination",
     "apps.datasets.problems",
     "apps.datasets.serializers",

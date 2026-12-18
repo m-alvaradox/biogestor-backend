@@ -29,6 +29,9 @@ sus relaciones con datasets y valores. [Modelo entidad-relación](https://github
 
 [Modelo de datos de experimentos](https://github.com/m-alvaradox/biogestor-docs/blob/03d087c887310902aef98c1a171b15721428e2aa/02%20-%20Especificaci%C3%B3n%20T%C3%A9cnica.md#11-modelo-de-datos-experimentos)
 
+`seed_data` registra los ejemplos sintéticos del comando con las mismas relaciones.
+Los resultados experimentales de demostración usan sus propios datos de entrada.
+
 ## Registro y consulta desde el ORM
 
 Crear el experimento, sus datasets y sus valores dentro de un mismo bloque
