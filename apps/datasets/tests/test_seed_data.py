@@ -7,6 +7,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase, override_settings
 
+from apps.catalogs.models import CatalogEntry
 from apps.experiments.models import Experiment
 from apps.ml_models.models import MetricDefinition
 from apps.users.models import User
@@ -98,6 +99,21 @@ class SeedDataTests(TestCase):
 
         definition.refresh_from_db()
         self.assertEqual(definition.data_type, MetricDefinition.DataType.STRING)
+        self.assertFalse(Experiment.objects.exists())
+
+    def test_refuses_metric_definition_with_a_unit_and_rolls_back_experiment(self):
+        run_seed()
+        Experiment.objects.all().delete()
+        definition = MetricDefinition.objects.get(model__slug="aquavoice", key="f1_score")
+        unit = CatalogEntry.objects.create(category=CatalogEntry.Category.METRIC_UNIT, name="km")
+        definition.unit = unit
+        definition.save(update_fields=["unit"])
+
+        with self.assertRaisesMessage(CommandError, "Unidad incompatible para la métrica ficticia"):
+            run_seed()
+
+        definition.refresh_from_db()
+        self.assertEqual(definition.unit_id, unit.pk)
         self.assertFalse(Experiment.objects.exists())
 
     def test_creates_datasets_with_historical_metadata(self):

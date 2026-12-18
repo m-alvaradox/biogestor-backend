@@ -550,6 +550,12 @@ def seed_experiments():
                     f"Tipo incompatible para la métrica ficticia {definition.key} "
                     f"del experimento {experiment.external_id}."
                 )
+            # The demonstration values are unitless.
+            if definition.unit_id is not None:
+                raise CommandError(
+                    f"Unidad incompatible para la métrica ficticia {definition.key} "
+                    f"del experimento {experiment.external_id}."
+                )
             experiment.metric_values.create(metric_definition=definition, value=value)
         created_count += 1
     return created_count, len(EXPERIMENTS)
