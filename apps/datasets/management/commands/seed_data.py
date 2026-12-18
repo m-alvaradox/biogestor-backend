@@ -12,6 +12,7 @@ No incluye contraseñas, tokens ni credenciales.
 
 import hashlib
 from datetime import date, datetime, timezone
+from decimal import Decimal
 
 from django.apps import apps
 from django.conf import settings
@@ -20,8 +21,9 @@ from django.db import transaction
 
 from apps.catalogs.defaults import dataset_label_id
 from apps.datasets.models import Dataset
+from apps.experiments.models import Experiment, matches_metric_type
 from apps.ml_models.catalog_defaults import ensure_model_catalog, find_model_type, legacy_subtype
-from apps.ml_models.models import MODEL_STATUS_IDS
+from apps.ml_models.models import MODEL_STATUS_IDS, MetricDefinition
 from apps.users.models import User
 
 # Nombres de clase esperados por entidad (app, [candidatos])
@@ -35,7 +37,6 @@ MODEL_CANDIDATES = {
         "ml_models",
         ["ModelVersionDatasetVersion", "ModelVersionDataset"],
     ),
-    "experiment": ("experiments", ["Experiment"]),
     "observation": ("observations", ["Observation", "Comment"]),
 }
 
@@ -241,50 +242,58 @@ MODEL_VERSION_DATASETS = [
     ("pondsegmenter", 1, SHRIMP_VIDEO, 1, "training"),
 ]
 
-# Clave natural: (versión de dataset, versión de modelo, started_at)
+# Experimentos ficticios independientes de las métricas históricas de modelos.
 EXPERIMENTS = [
     {
+        "external_id": "seed-aquavoice-20250310",
+        "name": "Evaluación de AquaVoice 3",
         "model_slug": "aquavoice",
         "model_version": 3,
         "dataset": SHRIMP_AUDIO,
         "dataset_version": 1,
-        "executed_by": CARLA,
+        "submitted_by": CARLA,
         "status": "completed",
         "metrics": {"accuracy": 0.92, "f1_score": 0.91},
-        "started_at": utc(2025, 3, 10, 14, 0),
+        "executed_at": utc(2025, 3, 10, 14, 0),
         "finished_at": utc(2025, 3, 10, 14, 42),
     },
     {
+        "external_id": "seed-aquavoice-20250312",
+        "name": "Evaluación de AquaVoice 2",
         "model_slug": "aquavoice",
         "model_version": 2,
         "dataset": TILAPIA_AUDIO,
         "dataset_version": 2,
-        "executed_by": ANA,
+        "submitted_by": ANA,
         "status": "completed",
         "metrics": {"accuracy": 0.89, "f1_score": 0.88},
-        "started_at": utc(2025, 3, 12, 9, 30),
+        "executed_at": utc(2025, 3, 12, 9, 30),
         "finished_at": utc(2025, 3, 12, 10, 5),
     },
     {
+        "external_id": "seed-shrimpcounter-20250315",
+        "name": "Evaluación de ShrimpCounter 1",
         "model_slug": "shrimpcounter",
         "model_version": 1,
         "dataset": SHRIMP_IMAGES,
         "dataset_version": 1,
-        "executed_by": CARLA,
-        "status": "running",
+        "submitted_by": CARLA,
+        "status": "completed",
         "metrics": {},
-        "started_at": utc(2025, 3, 15, 16, 0),
-        "finished_at": None,
+        "executed_at": utc(2025, 3, 15, 16, 0),
+        "finished_at": utc(2025, 3, 15, 16, 12),
     },
     {
+        "external_id": "seed-pondsegmenter-20250316",
+        "name": "Evaluación de PondSegmenter 1",
         "model_slug": "pondsegmenter",
         "model_version": 1,
         "dataset": SHRIMP_VIDEO,
         "dataset_version": 1,
-        "executed_by": LUIS,
+        "submitted_by": LUIS,
         "status": "failed",
         "metrics": {},
-        "started_at": utc(2025, 3, 16, 11, 0),
+        "executed_at": utc(2025, 3, 16, 11, 0),
         "finished_at": utc(2025, 3, 16, 11, 3),
     },
 ]
@@ -504,26 +513,51 @@ def seed_model_version_datasets():
 
 
 def seed_experiments():
-    experiment_model = get_model_or_none("experiment")
-    if experiment_model is None or not _versions_available():
+    if not _versions_available():
         return None
     created_count = 0
     for data in EXPERIMENTS:
         model_version, dataset_version = _find_versions(
             data["model_slug"], data["model_version"], data["dataset"], data["dataset_version"]
         )
-        _, created = experiment_model.objects.get_or_create(
-            dataset_version=dataset_version,
-            model_version=model_version,
-            started_at=data["started_at"],
+        duration = data["finished_at"] - data["executed_at"]
+        experiment, created = Experiment.objects.get_or_create(
+            submitted_by=user(data["submitted_by"]),
+            external_id=data["external_id"],
             defaults={
-                "executed_by": user(data["executed_by"]),
+                "name": data["name"],
+                "model_version": model_version,
                 "status": data["status"],
-                "metrics": data["metrics"],
-                "finished_at": data["finished_at"],
+                "executed_at": data["executed_at"],
+                "duration_seconds": Decimal(str(duration.total_seconds())),
             },
         )
-        created_count += created
+        if not created:
+            continue
+
+        experiment.dataset_usages.create(dataset_version=dataset_version, usage="test")
+        for key, value in data["metrics"].items():
+            definition, _ = MetricDefinition.objects.get_or_create(
+                model_id=model_version.model_id,
+                key=key,
+                defaults={
+                    "name": key.replace("_", " ").capitalize(),
+                    "data_type": MetricDefinition.DataType.DECIMAL,
+                },
+            )
+            if not matches_metric_type(value, definition.data_type):
+                raise CommandError(
+                    f"Tipo incompatible para la métrica ficticia {definition.key} "
+                    f"del experimento {experiment.external_id}."
+                )
+            # The demonstration values are unitless.
+            if definition.unit_id is not None:
+                raise CommandError(
+                    f"Unidad incompatible para la métrica ficticia {definition.key} "
+                    f"del experimento {experiment.external_id}."
+                )
+            experiment.metric_values.create(metric_definition=definition, value=value)
+        created_count += 1
     return created_count, len(EXPERIMENTS)
 
 
