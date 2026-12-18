@@ -20,7 +20,7 @@ class MetricDefinitionTests(TestCase):
         cls.other_model = Model.objects.create(
             slug="other-model", name="Other model", type_entry=model_type
         )
-        cls.unit = CatalogEntry.objects.create(category="metric_unit", name="km")
+        cls.unit = CatalogEntry.objects.create(category="metric_unit", name="Unidad de prueba")
         status = CatalogEntry.objects.create(category="model_status", name="Estado de prueba")
         author = User.objects.create(name="Autor", email="metric-author@example.com")
         dataset = Dataset.objects.create(name="Audios de prueba", type=Dataset.DatasetType.AUDIO)
@@ -64,7 +64,7 @@ class MetricDefinitionTests(TestCase):
         for version in self.versions:
             definition = version.model.metric_definitions.get(key="mae")
             self.assertEqual(definition.pk, self.definition.pk)
-            self.assertEqual(definition.unit.name, "km")
+            self.assertEqual(definition.unit.name, self.unit.name)
 
     def test_key_is_unique_within_a_model(self):
         with self.assertRaises(IntegrityError), transaction.atomic():

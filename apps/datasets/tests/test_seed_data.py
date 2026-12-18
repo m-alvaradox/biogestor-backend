@@ -105,7 +105,9 @@ class SeedDataTests(TestCase):
         run_seed()
         Experiment.objects.all().delete()
         definition = MetricDefinition.objects.get(model__slug="aquavoice", key="f1_score")
-        unit = CatalogEntry.objects.create(category=CatalogEntry.Category.METRIC_UNIT, name="km")
+        unit = CatalogEntry.objects.create(
+            category=CatalogEntry.Category.METRIC_UNIT, name="Unidad incompatible de prueba"
+        )
         definition.unit = unit
         definition.save(update_fields=["unit"])
 

@@ -236,7 +236,12 @@ class CatalogAdministrationApiTests(APITestCase):
 
         self.assertEqual(created.status_code, 201, created.content.decode())
         listed = self.client.get(url)
-        self.assertEqual([item["name"] for item in listed.json()["items"]], ["Acuicultura"])
+        self.assertIn("Acuicultura", {item["name"] for item in listed.json()["items"]})
+        duplicate = self.client.post(url, {"name": "Acuicultura"}, format="json")
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual(
+            CatalogEntry.objects.filter(category="department", name="Acuicultura").count(), 1
+        )
         _, reader = create_profile("reader")
         reader.role = Role.objects.create(code="reader", name="Lector")
         reader.save(update_fields=["role"])
