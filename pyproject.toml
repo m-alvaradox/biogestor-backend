@@ -29,6 +29,8 @@ source = [
     "apps.datasets.views",
     "apps.experiments.models",
     "apps.ml_models.models",
+    "apps.ml_models.metric_serializers",
+    "apps.ml_models.metric_views",
     "apps.ml_models.serializers",
     "apps.ml_models.views",
     "apps.users.models",

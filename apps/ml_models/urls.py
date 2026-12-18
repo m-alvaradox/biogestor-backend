@@ -1,10 +1,20 @@
 from django.urls import path
 
-from . import views
+from . import metric_views, views
 
 urlpatterns = [
     path("models/", views.ModelListView.as_view(), name="model-list"),
     path("models/<str:model_id>/", views.ModelDetailView.as_view(), name="model-detail"),
+    path(
+        "models/<str:model_id>/metrics/",
+        metric_views.MetricListView.as_view(),
+        name="model-metric-list",
+    ),
+    path(
+        "models/<str:model_id>/metrics/<str:metric_id>/",
+        metric_views.MetricDetailView.as_view(),
+        name="model-metric-detail",
+    ),
     path(
         "models/<str:model_id>/versions/",
         views.ModelVersionListView.as_view(),
